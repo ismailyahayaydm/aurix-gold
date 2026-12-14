@@ -1,11 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { backtestToCsv, getLatestBacktestOrEmpty, runWalkForwardBacktest } from './backtester';
-import { readCachedFeed, writeCachedFeed } from './cache';
-import { evaluateNewsGuard, getMarketHoursState } from './calendar';
-import { computeUsdLock, runTickEvaluation } from './engine';
-import { ALL_FEEDS, isValidFeedId, isValidMetalPair } from './instruments';
-import { getFeedBars, getLiveQuotes } from './marketData';
-import type { FeedId, FeedStatus, OhlcBar } from './types';
+import { backtestToCsv, getLatestBacktestOrEmpty, runWalkForwardBacktest } from './backtester.js';
+import { readCachedFeed, readSignals, writeCachedFeed } from './cache.js';
+import { evaluateNewsGuard, getMarketHoursState } from './calendar.js';
+import { computeUsdLock, runTickEvaluation } from './engine.js';
+import { ALL_FEEDS, isValidFeedId, isValidMetalPair } from './instruments.js';
+import { getFeedBars, getLiveQuotes } from './marketData.js';
+import type { FeedId, FeedStatus, OhlcBar } from './types.js';
 
 export interface ApiRequest extends IncomingMessage {
   query?: Record<string, string | string[] | undefined>;
@@ -76,7 +76,6 @@ export async function handleQuotes(_req: ApiRequest, res: ApiResponse): Promise<
     const quotes = await getLiveQuotes();
     const marketHours = getMarketHoursState(now);
     const newsGuard = evaluateNewsGuard(now);
-    const { readSignals } = await import('./cache');
     const usdLock = computeUsdLock(readSignals());
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     sendJson(res, 200, {
@@ -110,7 +109,6 @@ export async function handleQuotesStream(req: ApiRequest, res: ApiResponse): Pro
       const quotes = await getLiveQuotes();
       const marketHours = getMarketHoursState(now);
       const newsGuard = evaluateNewsGuard(now);
-      const { readSignals } = await import('./cache');
       const usdLock = computeUsdLock(readSignals());
       const payload = JSON.stringify({ quotes, marketHours, newsGuard, usdLock, timestamp: now });
       res.write(`event: quote\ndata: ${payload}\n\n`);

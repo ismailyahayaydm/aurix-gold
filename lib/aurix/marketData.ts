@@ -5,9 +5,9 @@ import {
   readCachedQuotes,
   writeCachedFeed,
   writeCachedQuotes,
-} from './cache';
-import { ALL_FEEDS, METAL_PAIRS, PAIR_SPECS, pointsToPips, roundPrice } from './instruments';
-import type { FeedData, FeedId, FeedInterval, LiveQuote, MetalPair, OhlcBar, Timeframe } from './types';
+} from './cache.js';
+import { ALL_FEEDS, METAL_PAIRS, PAIR_SPECS, pointsToPips, roundPrice } from './instruments.js';
+import type { FeedData, FeedId, FeedInterval, LiveQuote, MetalPair, OhlcBar, Timeframe } from './types.js';
 
 const TWELVEDATA_MIN_GAP_MS = 10_000; // Strictly space TwelveData requests 10s apart (max 6 RPM)
 

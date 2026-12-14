@@ -1,5 +1,5 @@
-import { evaluateNewsGuard, getMarketHoursState } from './calendar';
-import { getUsdBias, PAIR_SPECS, roundPrice } from './instruments';
+import { evaluateNewsGuard, getMarketHoursState } from './calendar.js';
+import { getUsdBias, PAIR_SPECS, roundPrice } from './instruments.js';
 import type {
   ChartAnnotations,
   DailyRiskState,
@@ -9,7 +9,7 @@ import type {
   PairEvaluation,
   SignalDirection,
   UsdLockState,
-} from './types';
+} from './types.js';
 
 export function computeEma(values: number[], period: number): number | null {
   if (values.length < period) return null;

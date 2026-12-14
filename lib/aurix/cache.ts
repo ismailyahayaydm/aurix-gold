@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { BacktestResult, FeedData, FeedId, LiveQuote, MetalPair, TradingSignal } from './types';
+import type { BacktestResult, FeedData, FeedId, LiveQuote, MetalPair, TradingSignal } from './types.js';
 
 // Writable cache root inside /tmp (works in both local Express and Vercel Serverless)
 const CACHE_ROOT = path.resolve('/tmp', 'aurix-gold-cache');

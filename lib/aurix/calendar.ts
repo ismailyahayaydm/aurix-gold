@@ -1,4 +1,4 @@
-import type { MarketHoursState, NewsEvent } from './types';
+import type { MarketHoursState, NewsEvent } from './types.js';
 
 /**
  * Evaluates institutional Metals session window:

@@ -62,7 +62,10 @@ function AurixGoldApp() {
   const loadDashboard = useCallback(async () => {
     try {
       const res = await fetch('/api/dashboard');
-      if (!res.ok) throw new Error('Dashboard fetch failed');
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.error || `Dashboard fetch failed (HTTP ${res.status})`);
+      }
       const data = (await res.json()) as DashboardSnapshot;
       setSnapshot(data);
       setLoadError(null);

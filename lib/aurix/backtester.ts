@@ -1,8 +1,8 @@
-import { readCachedBacktest, readCachedFeed, writeCachedBacktest } from './cache';
-import { evaluateNewsGuard, getMarketHoursState } from './calendar';
-import { ALL_FEEDS, getUsdBias, METAL_PAIRS, pointsToPips, roundPrice } from './instruments';
-import { getFeedBars } from './marketData';
-import { evaluateFiveFilterStrategy } from './strategy';
+import { readCachedBacktest, readCachedFeed, writeCachedBacktest } from './cache.js';
+import { evaluateNewsGuard, getMarketHoursState } from './calendar.js';
+import { ALL_FEEDS, getUsdBias, METAL_PAIRS, pointsToPips, roundPrice } from './instruments.js';
+import { getFeedBars } from './marketData.js';
+import { evaluateFiveFilterStrategy } from './strategy.js';
 import type {
   BacktestPairSummary,
   BacktestResult,
@@ -12,7 +12,7 @@ import type {
   OhlcBar,
   UsdBias,
   UsdLockState,
-} from './types';
+} from './types.js';
 
 function findBarsUpTo(bars: OhlcBar[], ts: number, limit: number): OhlcBar[] {
   // Binary search upper bound

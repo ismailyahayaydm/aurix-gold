@@ -13,8 +13,8 @@ import {
   handleQuotes,
   handleQuotesStream,
   handleTick,
-} from './lib/aurix/handlers';
-import { runTickEvaluation } from './lib/aurix/engine';
+} from './lib/aurix/handlers.js';
+import { runTickEvaluation } from './lib/aurix/engine.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';

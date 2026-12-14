@@ -1,4 +1,4 @@
-import type { FeedId, FeedInterval, MetalPair, PairSpec, SignalDirection, UsdBias } from './types';
+import type { FeedId, FeedInterval, MetalPair, PairSpec, SignalDirection, UsdBias } from './types.js';
 
 export const METAL_PAIRS: MetalPair[] = ['XAU/USD', 'XAG/USD'];
 

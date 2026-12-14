@@ -1,8 +1,8 @@
-import { readSignals, writeSignals } from './cache';
-import { evaluateNewsGuard, getMarketHoursState } from './calendar';
-import { getUsdBias, METAL_PAIRS, pointsToPips, roundPrice } from './instruments';
-import { getLiveQuotes, getPairMultiTimeframeCandles } from './marketData';
-import { evaluateFiveFilterStrategy } from './strategy';
+import { readSignals, writeSignals } from './cache.js';
+import { evaluateNewsGuard, getMarketHoursState } from './calendar.js';
+import { getUsdBias, METAL_PAIRS, pointsToPips, roundPrice } from './instruments.js';
+import { getLiveQuotes, getPairMultiTimeframeCandles } from './marketData.js';
+import { evaluateFiveFilterStrategy } from './strategy.js';
 import type {
   DailyRiskState,
   DashboardSnapshot,
@@ -14,7 +14,7 @@ import type {
   TrackRecordStats,
   TradingSignal,
   UsdLockState,
-} from './types';
+} from './types.js';
 
 function utcDayKey(ts: number): string {
   return new Date(ts).toISOString().slice(0, 10);
