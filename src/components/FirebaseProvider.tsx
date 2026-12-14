@@ -8,7 +8,6 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -208,39 +207,40 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           }
         }
 
-        // Subscribe to bounded trade journal subcollection
+        // Subscribe to bounded trade journal subcollection (sorted client-side to avoid composite index requirement)
         const journalPath = `profiles/${uid}/journal`;
         const q = query(
           collection(db, 'profiles', uid, 'journal'),
           where('uid', '==', uid),
-          orderBy('createdAt', 'desc'),
           limit(100),
         );
         unsubJournal = onSnapshot(
           q,
           (snapshot) => {
-            const items: JournalEntryRecord[] = snapshot.docs.map((d) => {
-              const data = d.data();
-              const ts = data.createdAt?.toMillis ? data.createdAt.toMillis() : Date.now();
-              return {
-                id: d.id,
-                uid: String(data.uid),
-                signalId: String(data.signalId),
-                pair: data.pair as MetalPair,
-                direction: data.direction as 'BUY' | 'SELL',
-                entryPrice: Number(data.entryPrice),
-                stopLoss: Number(data.stopLoss),
-                tp1: Number(data.tp1),
-                tp2: Number(data.tp2),
-                riskPercent: Number(data.riskPercent ?? 1),
-                status: data.status as TradingSignal['status'],
-                outcomePoints: Number(data.outcomePoints ?? 0),
-                rMultiple: Number(data.rMultiple ?? 0),
-                notes: String(data.notes ?? ''),
-                timeframe: (data.timeframe as Timeframe) || 'M15',
-                createdAtMs: ts,
-              };
-            });
+            const items: JournalEntryRecord[] = snapshot.docs
+              .map((d) => {
+                const data = d.data();
+                const ts = data.createdAt?.toMillis ? data.createdAt.toMillis() : Date.now();
+                return {
+                  id: d.id,
+                  uid: String(data.uid),
+                  signalId: String(data.signalId),
+                  pair: data.pair as MetalPair,
+                  direction: data.direction as 'BUY' | 'SELL',
+                  entryPrice: Number(data.entryPrice),
+                  stopLoss: Number(data.stopLoss),
+                  tp1: Number(data.tp1),
+                  tp2: Number(data.tp2),
+                  riskPercent: Number(data.riskPercent ?? 1),
+                  status: data.status as TradingSignal['status'],
+                  outcomePoints: Number(data.outcomePoints ?? 0),
+                  rMultiple: Number(data.rMultiple ?? 0),
+                  notes: String(data.notes ?? ''),
+                  timeframe: (data.timeframe as Timeframe) || 'M15',
+                  createdAtMs: ts,
+                };
+              })
+              .sort((a, b) => b.createdAtMs - a.createdAtMs);
             setJournal(items);
           },
           (err) => {

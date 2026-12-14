@@ -87,10 +87,21 @@ export const ProfileSettingsTab: React.FC<ProfileSettingsTabProps> = ({ onTestAl
     setAuthError(null);
     setAuthBusy(true);
     try {
-      await signInWithGoogleWithFallback();
-      onInAppNotify('Signed in with Google.');
+      const cred = await signInWithGoogleWithFallback();
+      if (cred?.user) {
+        onInAppNotify(`Signed in with Google (${cred.user.email || 'Account'}).`);
+      }
     } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Add "${window.location.hostname}" to Firebase Console -> Authentication -> Settings -> Authorized domains to enable Google Sign-In on this domain.`,
+        );
+      } else if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Google sign-in popup was closed before completing.');
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      }
     } finally {
       setAuthBusy(false);
     }
