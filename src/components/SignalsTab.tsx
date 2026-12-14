@@ -417,26 +417,44 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
-          {activeEval.filters.map((f) => (
-            <div
-              key={f.id}
-              className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 space-y-2"
-            >
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-slate-500 dark:text-slate-400">Filter {f.id}</span>
-                <span
-                  className={`font-semibold ${
-                    f.passed ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                  }`}
-                >
-                  {f.passed ? 'PASS' : 'WAIT'}
-                </span>
+          {activeEval.filters.map((f) => {
+            const badgeText =
+              f.id === 5 && !f.passed
+                ? 'FAIL'
+                : f.passed
+                  ? f.summary.includes('STRICT') || f.name.includes('Trend')
+                    ? 'STRICT PASS'
+                    : 'ADAPTIVE PASS'
+                  : 'WAIT';
+
+            const badgeColor =
+              badgeText === 'STRICT PASS' || badgeText === 'ADAPTIVE PASS'
+                ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/30'
+                : badgeText === 'FAIL'
+                  ? 'text-rose-600 dark:text-rose-400 bg-rose-500/10 border-rose-500/30'
+                  : 'text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/30';
+
+            return (
+              <div
+                key={f.id}
+                className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 space-y-2 flex flex-col justify-between"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-slate-500 dark:text-slate-400">Filter {f.id}</span>
+                    <span className={`px-2 py-0.5 text-[10px] font-bold rounded border ${badgeColor}`}>
+                      {badgeText}
+                    </span>
+                  </div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{f.name}</h3>
+                  <p className="text-xs font-medium text-slate-700 dark:text-slate-300">{f.summary}</p>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed pt-2 border-t border-stone-100 dark:border-slate-800">
+                  {f.detail}
+                </p>
               </div>
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{f.name}</h3>
-              <p className="text-xs font-medium text-slate-700 dark:text-slate-300">{f.summary}</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">{f.detail}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 

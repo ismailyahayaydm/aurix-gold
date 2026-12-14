@@ -11,6 +11,7 @@ export const BacktestTab: React.FC = () => {
   const [syncedCount, setSyncedCount] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [running, setRunning] = useState(false);
+  const [strategyMode, setStrategyMode] = useState<'STRATEGY_A' | 'STRATEGY_B' | 'STRATEGY_C'>('STRATEGY_B');
   const [statusMessage, setStatusMessage] = useState<string>('Ready to sync 6 historical feeds (XAU/USD & XAG/USD · 4h, 1h, 15min).');
   const [result, setResult] = useState<BacktestResult | null>(null);
   const abortRef = useRef(false);
@@ -43,14 +44,13 @@ export const BacktestTab: React.FC = () => {
     };
   }, []);
 
-  const handleSyncAndRun = async () => {
+  const handleSyncAndRun = async (mode: 'STRATEGY_A' | 'STRATEGY_B' | 'STRATEGY_C' = strategyMode) => {
     if (syncing || running) return;
     abortRef.current = false;
     setSyncing(true);
     setStatusMessage('Checking cached feeds and starting non-blocking staggered sync...');
 
     try {
-      // Refresh feed status first
       const initialRes = await fetch('/api/backtest/feeds');
       const initialData = (await initialRes.json()) as { feeds: FeedStatus[]; syncedCount: number };
       let currentFeeds = initialData.feeds;
@@ -92,18 +92,22 @@ export const BacktestTab: React.FC = () => {
 
       setSyncing(false);
       setRunning(true);
-      setStatusMessage('Running 5-filter institutional walk-forward simulation...');
+      setStatusMessage(`Running 5-filter walk-forward simulation (${mode})...`);
 
-      const btRes = await fetch('/api/backtest', { method: 'POST' });
+      const btRes = await fetch('/api/backtest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ strategyMode: mode }),
+      });
       if (btRes.ok) {
         const btData = (await btRes.json()) as BacktestResult;
         setResult(btData);
-        setStatusMessage(`Walk-forward backtest complete across ${btData.totalBarsScanned.toLocaleString()} real historical bars.`);
+        setStatusMessage(`Walk-forward backtest complete for ${mode} across ${btData.totalBarsScanned.toLocaleString()} bars.`);
       } else {
         setStatusMessage('Backtest failed to complete. Click Sync / Run Backtest to resume.');
       }
     } catch {
-      setStatusMessage('Sync interrupted. Click Sync / Run Backtest to resume from cached feeds.');
+      setStatusMessage('Sync interrupted. Click Sync / Run Backtest to resume.');
     } finally {
       setSyncing(false);
       setRunning(false);
@@ -118,14 +122,31 @@ export const BacktestTab: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Walk-Forward Historical Backtester</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Non-blocking 6-feed historical verification for XAU/USD and XAG/USD (4h, 1h, 15min) with USD Correlation Lock.
+            Compare Strategy A (Classic 35%), Strategy B (Adaptive 25% + Reclaim), and Strategy C (Sweep + Displacement).
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-stone-100 dark:bg-slate-800 border border-stone-200 dark:border-slate-700">
+            {(['STRATEGY_A', 'STRATEGY_B', 'STRATEGY_C'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setStrategyMode(m)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  strategyMode === m
+                    ? 'bg-white dark:bg-slate-900 text-amber-600 dark:text-amber-400 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {m === 'STRATEGY_A' ? 'Strategy A (Classic)' : m === 'STRATEGY_B' ? 'Strategy B (Adaptive)' : 'Strategy C (Displacement)'}
+              </button>
+            ))}
+          </div>
+
           <button
             type="button"
-            onClick={handleSyncAndRun}
+            onClick={() => handleSyncAndRun(strategyMode)}
             disabled={syncing || running}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -252,7 +273,7 @@ export const BacktestTab: React.FC = () => {
               <div className="space-y-2 text-xs font-mono tabular-nums">
                 {[
                   { name: 'Filter 1 · H4 EMA 50/200 Trend', count: result.filterRejections.filter1H4Trend },
-                  { name: 'Filter 2 · H1 Order Block (>1.5x ATR)', count: result.filterRejections.filter2H1OrderBlock },
+                  { name: 'Filter 2 · H1 Order Block', count: result.filterRejections.filter2H1OrderBlock },
                   { name: 'Filter 3 · Fractal Liquidity Sweep', count: result.filterRejections.filter3LiquiditySweep },
                   { name: 'Filter 4 · M15 BOS + FVG Midpoint', count: result.filterRejections.filter4M15BosFvg },
                   { name: 'Filter 5 · Session / News / Daily Cap', count: result.filterRejections.filter5SessionNewsCap },

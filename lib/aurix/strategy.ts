@@ -37,7 +37,7 @@ export function computeAtr(bars: OhlcBar[], period: number = 14): number {
   return slice.reduce((a, b) => a + b, 0) / Math.max(1, slice.length);
 }
 
-interface DetectedOb {
+export interface DetectedOb {
   high: number;
   low: number;
   direction: SignalDirection;
@@ -45,13 +45,26 @@ interface DetectedOb {
   impulseRatio: number;
   timestampMs: number;
   index: number;
+  mode: 'STRICT' | 'ADAPTIVE';
 }
 
-function detectFreshH1OrderBlock(h1: OhlcBar[], bias: SignalDirection, h1Atr: number): DetectedOb | null {
-  if (h1.length < 20 || h1Atr <= 0) return null;
-  const start = Math.max(2, h1.length - 48);
+function detectFreshH1OrderBlock(
+  h1: OhlcBar[],
+  bias: SignalDirection,
+  h1Atr: number,
+  allowAdaptive: boolean = true,
+  currentPrice: number = 0,
+): { ob: DetectedOb | null; waitReason: string } {
+  if (h1.length < 20 || h1Atr <= 0) {
+    return { ob: null, waitReason: 'Insufficient H1 bars or zero ATR for Order Block detection' };
+  }
 
-  // Scan most recent valid unmitigated Order Block first
+  const thresholdDefault = 1.5;
+  const thresholdAdaptive = 1.3;
+
+  const start = Math.max(2, h1.length - 36);
+  const candidates: { ob: DetectedOb; score: number }[] = [];
+
   for (let i = h1.length - 2; i >= start; i--) {
     const impulse = h1[i];
     const obCandle = h1[i - 1];
@@ -59,7 +72,10 @@ function detectFreshH1OrderBlock(h1: OhlcBar[], bias: SignalDirection, h1Atr: nu
     const body = Math.abs(impulse.c - impulse.o);
     const impulseRatio = Math.max(range, body) / h1Atr;
 
-    if (impulseRatio <= 1.5) continue;
+    const meetsDefault = impulseRatio >= thresholdDefault;
+    const meetsAdaptive = allowAdaptive && impulseRatio >= thresholdAdaptive;
+
+    if (!meetsDefault && !meetsAdaptive) continue;
 
     if (bias === 'BUY' && impulse.c > impulse.o && obCandle.c <= obCandle.o) {
       const obLow = obCandle.l;
@@ -75,16 +91,24 @@ function detectFreshH1OrderBlock(h1: OhlcBar[], bias: SignalDirection, h1Atr: nu
           touches++;
         }
       }
-      if (!invalidated && touches <= 1) {
-        return {
-          high: obHigh,
-          low: obLow,
-          direction: 'BUY',
-          touches,
-          impulseRatio: Number(impulseRatio.toFixed(2)),
-          timestampMs: obCandle.t,
-          index: i - 1,
-        };
+      if (!invalidated && touches <= 2) {
+        const midpoint = (obHigh + obLow) / 2;
+        const dist = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
+        const barsAgo = h1.length - 1 - i;
+        const score = (impulseRatio * 5) - (dist / (h1Atr || 1) * 2) - (barsAgo * 0.1);
+        candidates.push({
+          ob: {
+            high: obHigh,
+            low: obLow,
+            direction: 'BUY',
+            touches,
+            impulseRatio: Number(impulseRatio.toFixed(2)),
+            timestampMs: obCandle.t,
+            index: i - 1,
+            mode: meetsDefault ? 'STRICT' : 'ADAPTIVE',
+          },
+          score,
+        });
       }
     }
 
@@ -102,35 +126,64 @@ function detectFreshH1OrderBlock(h1: OhlcBar[], bias: SignalDirection, h1Atr: nu
           touches++;
         }
       }
-      if (!invalidated && touches <= 1) {
-        return {
-          high: obHigh,
-          low: obLow,
-          direction: 'SELL',
-          touches,
-          impulseRatio: Number(impulseRatio.toFixed(2)),
-          timestampMs: obCandle.t,
-          index: i - 1,
-        };
+      if (!invalidated && touches <= 2) {
+        const midpoint = (obHigh + obLow) / 2;
+        const dist = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
+        const barsAgo = h1.length - 1 - i;
+        const score = (impulseRatio * 5) - (dist / (h1Atr || 1) * 2) - (barsAgo * 0.1);
+        candidates.push({
+          ob: {
+            high: obHigh,
+            low: obLow,
+            direction: 'SELL',
+            touches,
+            impulseRatio: Number(impulseRatio.toFixed(2)),
+            timestampMs: obCandle.t,
+            index: i - 1,
+            mode: meetsDefault ? 'STRICT' : 'ADAPTIVE',
+          },
+          score,
+        });
       }
     }
   }
-  return null;
+
+  if (candidates.length === 0) {
+    return {
+      ob: null,
+      waitReason: `No unmitigated H1 Order Block found meeting impulse/recency criteria`,
+    };
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return { ob: candidates[0].ob, waitReason: '' };
 }
 
-function detectLiquiditySweep(
+export interface SweepConfirmationResult {
+  sweptLevel: number;
+  direction: SignalDirection;
+  timestampMs: number;
+  sweepExtreme: number;
+  method: 'METHOD_A_CLASSIC' | 'METHOD_B_RECLAIM' | 'METHOD_C_DISPLACEMENT';
+  detail: string;
+}
+
+function detectLiquidityConfirmation(
   m15: OhlcBar[],
   h1: OhlcBar[],
   bias: SignalDirection,
   ob: DetectedOb | null,
-): { sweptLevel: number; direction: SignalDirection; timestampMs: number; sweepExtreme: number } | null {
+  pair: MetalPair,
+): { sweep: SweepConfirmationResult | null; waitReason: string } {
   const source = m15.length >= 25 ? m15 : h1;
-  if (source.length < 20) return null;
+  if (source.length < 20) {
+    return { sweep: null, waitReason: 'Insufficient M15/H1 bars for liquidity scan' };
+  }
 
-  // Identify 3-bar fractal lows/highs in the lookback window before the last 8 bars
+  const spec = PAIR_SPECS[pair];
   const fractals: { price: number; idx: number; kind: 'HIGH' | 'LOW' }[] = [];
-  const lookbackStart = Math.max(2, source.length - 55);
-  const lookbackEnd = source.length - 5;
+  const lookbackStart = Math.max(2, source.length - 60);
+  const lookbackEnd = source.length - 4;
 
   for (let i = lookbackStart; i < lookbackEnd; i++) {
     if (source[i].l < source[i - 1].l && source[i].l < source[i + 1].l) {
@@ -141,19 +194,64 @@ function detectLiquiditySweep(
     }
   }
 
-  const recentBars = source.slice(-10);
+  const recentBars = source.slice(-12);
   if (bias === 'BUY') {
     const lowFractals = fractals.filter((f) => f.kind === 'LOW');
     for (let r = recentBars.length - 1; r >= 0; r--) {
       const bar = recentBars[r];
       const range = Math.max(1e-9, bar.h - bar.l);
       const lowerWick = Math.min(bar.o, bar.c) - bar.l;
-      if (lowerWick / range < 0.35) continue;
+      const wickPct = lowerWick / range;
 
-      const nearOb = !ob || (bar.l <= ob.high * 1.0025 && bar.c >= ob.low * 0.998);
-      const swept = lowFractals.find((f) => bar.l < f.price && bar.c > f.price);
-      if (nearOb && swept) {
-        return { sweptLevel: swept.price, direction: 'BUY', timestampMs: bar.t, sweepExtreme: bar.l };
+      const nearOb = !ob || (bar.l <= ob.high * 1.004 && bar.c >= ob.low * 0.996);
+      const swept = lowFractals.find((f) => bar.l < f.price);
+
+      if (swept) {
+        // Method A: Classic Sweep (wick >= minWickPctA & closes back inside)
+        if (wickPct >= spec.minWickPctA && bar.c > swept.price && nearOb) {
+          return {
+            sweep: {
+              sweptLevel: swept.price,
+              direction: 'BUY',
+              timestampMs: bar.t,
+              sweepExtreme: bar.l,
+              method: 'METHOD_A_CLASSIC',
+              detail: `Method A Classic Sweep: Swept ${swept.price.toFixed(spec.decimals)}, wick ${(wickPct * 100).toFixed(1)}% >= ${spec.minWickPctA * 100}%`,
+            },
+            waitReason: '',
+          };
+        }
+
+        // Method B: Strong Reclaim (wick >= minWickPctB & decisive reclaim)
+        if (wickPct >= spec.minWickPctB && bar.c >= swept.price && nearOb) {
+          return {
+            sweep: {
+              sweptLevel: swept.price,
+              direction: 'BUY',
+              timestampMs: bar.t,
+              sweepExtreme: bar.l,
+              method: 'METHOD_B_RECLAIM',
+              detail: `Method B Strong Reclaim: Swept ${swept.price.toFixed(spec.decimals)}, wick ${(wickPct * 100).toFixed(1)}% >= ${spec.minWickPctB * 100}% with reclaim`,
+            },
+            waitReason: '',
+          };
+        }
+
+        // Method C: Sweep + Displacement (strong directional body closure)
+        const bodySize = Math.abs(bar.c - bar.o);
+        if (bodySize >= range * 0.45 && bar.c > swept.price) {
+          return {
+            sweep: {
+              sweptLevel: swept.price,
+              direction: 'BUY',
+              timestampMs: bar.t,
+              sweepExtreme: bar.l,
+              method: 'METHOD_C_DISPLACEMENT',
+              detail: `Method C Sweep + Displacement: Swept ${swept.price.toFixed(spec.decimals)} with strong body expansion`,
+            },
+            waitReason: '',
+          };
+        }
       }
     }
   } else {
@@ -162,30 +260,80 @@ function detectLiquiditySweep(
       const bar = recentBars[r];
       const range = Math.max(1e-9, bar.h - bar.l);
       const upperWick = bar.h - Math.max(bar.o, bar.c);
-      if (upperWick / range < 0.35) continue;
+      const wickPct = upperWick / range;
 
-      const nearOb = !ob || (bar.h >= ob.low * 0.9975 && bar.c <= ob.high * 1.002);
-      const swept = highFractals.find((f) => bar.h > f.price && bar.c < f.price);
-      if (nearOb && swept) {
-        return { sweptLevel: swept.price, direction: 'SELL', timestampMs: bar.t, sweepExtreme: bar.h };
+      const nearOb = !ob || (bar.h >= ob.low * 0.996 && bar.c <= ob.high * 1.004);
+      const swept = highFractals.find((f) => bar.h > f.price);
+
+      if (swept) {
+        if (wickPct >= spec.minWickPctA && bar.c < swept.price && nearOb) {
+          return {
+            sweep: {
+              sweptLevel: swept.price,
+              direction: 'SELL',
+              timestampMs: bar.t,
+              sweepExtreme: bar.h,
+              method: 'METHOD_A_CLASSIC',
+              detail: `Method A Classic Sweep: Swept ${swept.price.toFixed(spec.decimals)}, wick ${(wickPct * 100).toFixed(1)}%`,
+            },
+            waitReason: '',
+          };
+        }
+
+        if (wickPct >= spec.minWickPctB && bar.c <= swept.price && nearOb) {
+          return {
+            sweep: {
+              sweptLevel: swept.price,
+              direction: 'SELL',
+              timestampMs: bar.t,
+              sweepExtreme: bar.h,
+              method: 'METHOD_B_RECLAIM',
+              detail: `Method B Strong Reclaim: Swept ${swept.price.toFixed(spec.decimals)}, wick ${(wickPct * 100).toFixed(1)}% with reclaim`,
+            },
+            waitReason: '',
+          };
+        }
+
+        const bodySize = Math.abs(bar.c - bar.o);
+        if (bodySize >= range * 0.45 && bar.c < swept.price) {
+          return {
+            sweep: {
+              sweptLevel: swept.price,
+              direction: 'SELL',
+              timestampMs: bar.t,
+              sweepExtreme: bar.h,
+              method: 'METHOD_C_DISPLACEMENT',
+              detail: `Method C Sweep + Displacement: Swept ${swept.price.toFixed(spec.decimals)} with displacement`,
+            },
+            waitReason: '',
+          };
+        }
       }
     }
   }
-  return null;
+
+  return {
+    sweep: null,
+    waitReason: 'WAIT (Filter 3): Awaiting valid liquidity sweep with method A (35% wick), B (25% reclaim), or C (displacement)',
+  };
 }
 
 function detectM15BosAndFvg(
   m15: OhlcBar[],
   bias: SignalDirection,
+  currentPrice: number = 0,
 ): {
   bosConfirmed: boolean;
   fvg: { top: number; bottom: number; midpoint: number; direction: SignalDirection; timestampMs: number } | null;
+  waitReason: string;
 } {
-  if (m15.length < 24) return { bosConfirmed: false, fvg: null };
+  if (m15.length < 24) {
+    return { bosConfirmed: false, fvg: null, waitReason: 'Insufficient M15 bars for BOS & FVG detection' };
+  }
 
-  const recent = m15.slice(-24);
-  const priorSlice = recent.slice(0, -4);
-  const lastSlice = recent.slice(-8);
+  const recent = m15.slice(-28);
+  const priorSlice = recent.slice(0, -6);
+  const lastSlice = recent.slice(-10);
 
   const priorSwingHigh = Math.max(...priorSlice.map((b) => b.h));
   const priorSwingLow = Math.min(...priorSlice.map((b) => b.l));
@@ -195,35 +343,51 @@ function detectM15BosAndFvg(
       ? lastSlice.some((b) => b.c > priorSwingHigh)
       : lastSlice.some((b) => b.c < priorSwingLow);
 
-  // Scan most recent 3-candle FVG in M15
-  let fvg: { top: number; bottom: number; midpoint: number; direction: SignalDirection; timestampMs: number } | null =
-    null;
-  for (let i = m15.length - 1; i >= Math.max(2, m15.length - 14); i--) {
+  const fvgs: { top: number; bottom: number; midpoint: number; direction: SignalDirection; timestampMs: number; distance: number }[] = [];
+
+  for (let i = m15.length - 1; i >= Math.max(2, m15.length - 20); i--) {
     const c0 = m15[i - 2];
     const c2 = m15[i];
     if (bias === 'BUY' && c0.h < c2.l) {
-      fvg = {
+      const midpoint = (c2.l + c0.h) / 2;
+      const distance = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
+      fvgs.push({
         top: c2.l,
         bottom: c0.h,
-        midpoint: (c2.l + c0.h) / 2,
+        midpoint,
         direction: 'BUY',
         timestampMs: m15[i - 1].t,
-      };
-      break;
+        distance,
+      });
     }
     if (bias === 'SELL' && c0.l > c2.h) {
-      fvg = {
+      const midpoint = (c0.l + c2.h) / 2;
+      const distance = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
+      fvgs.push({
         top: c0.l,
         bottom: c2.h,
-        midpoint: (c0.l + c2.h) / 2,
+        midpoint,
         direction: 'SELL',
         timestampMs: m15[i - 1].t,
-      };
-      break;
+        distance,
+      });
     }
   }
 
-  return { bosConfirmed, fvg };
+  let fvg: { top: number; bottom: number; midpoint: number; direction: SignalDirection; timestampMs: number } | null = null;
+  if (fvgs.length > 0) {
+    fvgs.sort((a, b) => a.distance - b.distance);
+    fvg = fvgs[0];
+  }
+
+  if (!bosConfirmed) {
+    return { bosConfirmed: false, fvg, waitReason: 'WAIT (Filter 4): M15 Break of Structure (BOS) not yet confirmed' };
+  }
+  if (!fvg) {
+    return { bosConfirmed: true, fvg: null, waitReason: 'WAIT (Filter 4): M15 BOS confirmed, awaiting Fair Value Gap (FVG) midpoint' };
+  }
+
+  return { bosConfirmed: true, fvg, waitReason: '' };
 }
 
 export function evaluateFiveFilterStrategy(params: {
@@ -242,74 +406,87 @@ export function evaluateFiveFilterStrategy(params: {
   const ema50 = computeEma(h4Closes, 50);
   const ema200 = computeEma(h4Closes, Math.min(200, Math.max(55, h4Closes.length)));
   const lastH4Close = h4Closes[h4Closes.length - 1] ?? m15[m15.length - 1]?.c ?? 0;
+  const currentPrice = m15[m15.length - 1]?.c ?? h1[h1.length - 1]?.c ?? 0;
 
-  // Filter 1: H4 Trend Structure (EMA 50 & EMA 200 alignment)
+  // Filter 1: H4 Trend Structure
   let bias: SignalDirection | 'NEUTRAL' = 'NEUTRAL';
+  let filter1Reason = '';
   if (ema50 !== null && ema200 !== null && lastH4Close > 0) {
-    if (lastH4Close > ema50 && lastH4Close > ema200 && ema50 >= ema200) {
+    if (lastH4Close > ema50 && lastH4Close > ema200) {
       bias = 'BUY';
-    } else if (lastH4Close < ema50 && lastH4Close < ema200 && ema50 <= ema200) {
+    } else if (lastH4Close < ema50 && lastH4Close < ema200) {
       bias = 'SELL';
+    } else {
+      filter1Reason = `H4 price (${lastH4Close.toFixed(spec.decimals)}) is between EMA50 (${ema50.toFixed(spec.decimals)}) and EMA200 (${ema200.toFixed(spec.decimals)})`;
     }
+  } else {
+    filter1Reason = 'Insufficient H4 candles for EMA 50/200 calculation';
   }
 
+  const filter1Passed = bias !== 'NEUTRAL';
+  const filter1Status = filter1Passed ? 'STRICT PASS' : 'WAIT';
   const filter1: FilterResult = {
     id: 1,
     name: 'H4 Trend Structure',
-    passed: bias !== 'NEUTRAL',
+    passed: filter1Passed,
     bias,
-    summary: bias === 'NEUTRAL' ? 'Neutral / Range-Bound' : `${bias} Institutional Bias`,
-    detail:
-      ema50 && ema200
-        ? `H4 Close ${lastH4Close.toFixed(spec.decimals)} vs EMA50 ${ema50.toFixed(spec.decimals)} / EMA200 ${ema200.toFixed(spec.decimals)}`
-        : 'Insufficient H4 bars for EMA 50/200',
+    summary: filter1Passed ? `${bias} Institutional Trend` : filter1Reason,
+    detail: filter1Passed
+      ? `H4 Close aligned above/below EMA 50 & 200`
+      : `WAIT: ${filter1Reason}`,
   };
 
   const h1Atr = computeAtr(h1, 14);
   const m15Atr = computeAtr(m15, 14);
 
-  // Filter 2: Fresh, unmitigated H1 Order Block (> 1.5x H1 ATR impulse, <= 1 touch)
-  const ob = bias !== 'NEUTRAL' ? detectFreshH1OrderBlock(h1, bias, h1Atr) : null;
+  // Filter 2: Adaptive H1 Order Block
+  const obRes = bias !== 'NEUTRAL' ? detectFreshH1OrderBlock(h1, bias, h1Atr, true, currentPrice) : { ob: null, waitReason: 'H4 trend is neutral' };
+  const ob = obRes.ob;
+  const filter2Passed = Boolean(ob);
+  const filter2Status = ob ? (ob.mode === 'STRICT' ? 'STRICT PASS' : 'ADAPTIVE PASS') : 'WAIT';
+
   const filter2: FilterResult = {
     id: 2,
     name: 'H1 Order Block',
-    passed: Boolean(ob),
-    summary: ob ? `Fresh OB (${ob.impulseRatio}x ATR, ${ob.touches} touch)` : 'No Unmitigated H1 OB',
+    passed: filter2Passed,
+    summary: ob ? `${ob.mode} OB (${ob.impulseRatio}x ATR)` : obRes.waitReason,
     detail: ob
-      ? `Zone ${ob.low.toFixed(spec.decimals)} – ${ob.high.toFixed(spec.decimals)}`
-      : `Requires >1.5x H1 ATR (${h1Atr.toFixed(spec.decimals)}) impulse & <=1 touch`,
+      ? `Zone ${ob.low.toFixed(spec.decimals)} – ${ob.high.toFixed(spec.decimals)} (${ob.touches} touch)`
+      : `WAIT: ${obRes.waitReason}`,
   };
 
-  // Filter 3: Fractal Liquidity Sweep + Wick Rejection into H1 Order Block
-  const sweep = bias !== 'NEUTRAL' ? detectLiquiditySweep(m15, h1, bias, ob) : null;
+  // Filter 3: Adaptive Liquidity Confirmation (Methods A, B, C)
+  const sweepRes = bias !== 'NEUTRAL' ? detectLiquidityConfirmation(m15, h1, bias, ob, pair) : { sweep: null, waitReason: 'H4 trend is neutral' };
+  const sweep = sweepRes.sweep;
+  const filter3Passed = Boolean(sweep);
+  const filter3Status = sweep ? 'ADAPTIVE PASS' : 'WAIT';
+
   const filter3: FilterResult = {
     id: 3,
     name: 'Liquidity Sweep & Wick',
-    passed: Boolean(sweep),
-    summary: sweep ? `Swept @ ${sweep.sweptLevel.toFixed(spec.decimals)}` : 'Awaiting Fractal Sweep',
-    detail: sweep
-      ? `Rejection wick confirmed into H1 Order Block`
-      : 'Requires stop-run beyond fractal swing + >=35% rejection wick',
+    passed: filter3Passed,
+    summary: sweep ? sweep.detail : sweepRes.waitReason,
+    detail: sweep ? `Confirmed via ${sweep.method}` : `WAIT: ${sweepRes.waitReason}`,
   };
 
-  // Filter 4: M15 Break of Structure (BOS) + FVG midpoint entry
-  const m15Check = bias !== 'NEUTRAL' ? detectM15BosAndFvg(m15, bias) : { bosConfirmed: false, fvg: null };
+  // Filter 4: M15 BOS + FVG
+  const m15Check = bias !== 'NEUTRAL' ? detectM15BosAndFvg(m15, bias, currentPrice) : { bosConfirmed: false, fvg: null, waitReason: 'H4 trend is neutral' };
   const filter4Passed = Boolean(m15Check.bosConfirmed && m15Check.fvg);
+  const filter4Status = filter4Passed ? 'STRICT PASS' : m15Check.bosConfirmed ? 'ADAPTIVE PASS' : 'WAIT';
+
   const filter4: FilterResult = {
     id: 4,
     name: 'M15 BOS + FVG Entry',
     passed: filter4Passed,
     summary: filter4Passed
       ? `FVG Mid @ ${m15Check.fvg!.midpoint.toFixed(spec.decimals)}`
-      : m15Check.bosConfirmed
-        ? 'BOS Confirmed, No FVG'
-        : 'Awaiting M15 BOS + FVG',
-    detail: m15Check.fvg
-      ? `Imbalance ${m15Check.fvg.bottom.toFixed(spec.decimals)} – ${m15Check.fvg.top.toFixed(spec.decimals)}`
-      : 'Requires M15 Break of Structure + 3-bar Fair Value Gap',
+      : m15Check.waitReason,
+    detail: filter4Passed
+      ? `BOS confirmed + Fair Value Gap active`
+      : `WAIT: ${m15Check.waitReason}`,
   };
 
-  // Filter 5: Market Hours (06:00-22:00 GMT Mon-Fri), USD News Blackout, Daily Caps & USD Lock
+  // Filter 5: Session, News & Risk Management
   const marketHours = getMarketHoursState(nowMs);
   const newsGuard = evaluateNewsGuard(nowMs);
   const usdBias = bias === 'NEUTRAL' ? null : getUsdBias(bias);
@@ -326,11 +503,14 @@ export function evaluateFiveFilterStrategy(params: {
     blockedReason = `USD Correlation Lock (${usdBias} active on ${usdLock![usdBias].pair})`;
   }
 
+  const filter5Passed = !blockedReason;
+  const filter5Status = filter5Passed ? 'STRICT PASS' : 'FAIL';
+
   const filter5: FilterResult = {
     id: 5,
     name: 'Session, News & Risk Gate',
-    passed: !blockedReason,
-    summary: blockedReason ? 'Gate Blocked' : `${marketHours.session.replace(/_/g, ' ')} Clear`,
+    passed: filter5Passed,
+    summary: blockedReason ? `FAIL: ${blockedReason}` : `${marketHours.session.replace(/_/g, ' ')} Clear`,
     detail: blockedReason || `${marketHours.gmtTimeFormatted} · News Clear · Daily Caps & USD Lock OK`,
   };
 
@@ -339,7 +519,13 @@ export function evaluateFiveFilterStrategy(params: {
 
   let proposedSetup: PairEvaluation['proposedSetup'] = null;
   if (bias !== 'NEUTRAL' && ob && m15Check.fvg) {
-    const entryPrice = roundPrice(pair, m15Check.fvg.midpoint);
+    let entryRaw = m15Check.fvg.midpoint;
+    if (bias === 'BUY' && entryRaw > currentPrice) {
+      entryRaw = currentPrice;
+    } else if (bias === 'SELL' && entryRaw < currentPrice) {
+      entryRaw = currentPrice;
+    }
+    const entryPrice = roundPrice(pair, entryRaw);
     const slBuffer = roundPrice(pair, Math.max(0.5 * m15Atr, spec.minStopBuffer));
     const anchor =
       bias === 'BUY'

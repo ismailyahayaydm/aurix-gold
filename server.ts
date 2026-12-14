@@ -13,6 +13,7 @@ import {
   handleHealth,
   handleQuotes,
   handleQuotesStream,
+  handleReset,
   handleTick,
 } from './lib/aurix/handlers.js';
 import { runTickEvaluation } from './lib/aurix/engine.js';
@@ -38,6 +39,8 @@ async function startServer() {
   app.get('/api/backtest/feeds', handleBacktestFeeds);
   app.post('/api/backtest/hydrate', handleBacktestHydrate);
   app.get('/api/backtest/csv', handleBacktestCsv);
+  app.post('/api/reset', handleReset);
+  app.get('/api/reset', handleReset);
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');

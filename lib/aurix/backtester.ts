@@ -1,6 +1,6 @@
 import { readCachedBacktest, readCachedFeed, writeCachedBacktest } from './cache.js';
 import { evaluateNewsGuard, getMarketHoursState } from './calendar.js';
-import { ALL_FEEDS, getUsdBias, METAL_PAIRS, pointsToPips, roundPrice } from './instruments.js';
+import { ALL_FEEDS, getUsdBias, METAL_PAIRS, PAIR_SPECS, pointsToPips, roundPrice } from './instruments.js';
 import { getFeedBars } from './marketData.js';
 import { evaluateFiveFilterStrategy } from './strategy.js';
 import type {
@@ -15,7 +15,6 @@ import type {
 } from './types.js';
 
 function findBarsUpTo(bars: OhlcBar[], ts: number, limit: number): OhlcBar[] {
-  // Binary search upper bound
   let lo = 0;
   let hi = bars.length - 1;
   let ans = -1;
@@ -48,8 +47,7 @@ interface SimOpenTrade {
   expiresAt: number;
 }
 
-export async function runWalkForwardBacktest(): Promise<BacktestResult> {
-  // Ensure all 6 feeds are loaded (preferring cached bars first; zero-warmup Yahoo fallback if any missing)
+export async function runWalkForwardBacktest(strategyMode: 'STRATEGY_A' | 'STRATEGY_B' | 'STRATEGY_C' = 'STRATEGY_B'): Promise<BacktestResult> {
   await Promise.all(ALL_FEEDS.map((f) => getFeedBars(f.feedId)));
 
   const feeds: Record<MetalPair, { m15: OhlcBar[]; h1: OhlcBar[]; h4: OhlcBar[] }> = {
@@ -65,7 +63,6 @@ export async function runWalkForwardBacktest(): Promise<BacktestResult> {
     },
   };
 
-  // Build sorted timeline of M15 timestamps across both metals
   const timelineSet = new Set<number>();
   for (const pair of METAL_PAIRS) {
     for (const b of feeds[pair].m15.slice(60)) {
@@ -74,7 +71,6 @@ export async function runWalkForwardBacktest(): Promise<BacktestResult> {
   }
   const timeline = Array.from(timelineSet).sort((a, b) => a - b);
 
-  // Build O(1) lookup maps for M15 bars by timestamp
   const barMap: Record<MetalPair, Map<number, OhlcBar>> = {
     'XAU/USD': new Map(feeds['XAU/USD'].m15.map((b) => [b.t, b])),
     'XAG/USD': new Map(feeds['XAG/USD'].m15.map((b) => [b.t, b])),
@@ -99,13 +95,11 @@ export async function runWalkForwardBacktest(): Promise<BacktestResult> {
     return { key, rec: dailyCounts.get(key)! };
   };
 
-  // Walk-forward bar-by-bar simulation
   for (let idx = 0; idx < timeline.length; idx++) {
     const ts = timeline[idx];
     const market = getMarketHoursState(ts);
     const news = evaluateNewsGuard(ts);
 
-    // 1. Update open / pending trades against current M15 bar
     for (let t = openTrades.length - 1; t >= 0; t--) {
       const tr = openTrades[t];
       const bar = barMap[tr.pair].get(ts);
@@ -184,7 +178,7 @@ export async function runWalkForwardBacktest(): Promise<BacktestResult> {
         }
         if (hitTp1) {
           tr.status = 'TP1_HIT';
-          tr.stopLoss = tr.entryPrice; // Break-Even on TP1
+          tr.stopLoss = tr.entryPrice;
         }
       }
 
@@ -236,13 +230,11 @@ export async function runWalkForwardBacktest(): Promise<BacktestResult> {
       }
     }
 
-    // 2. Skip new entry scans when session closed or news blackout
     if (!market.isOpen || news.inBlackout || news.cancelPendingWindow) {
       filterRejections.filter5SessionNewsCap += 1;
       continue;
     }
 
-    // Check every 4th bar (hourly) or on fresh M15 bars while open slots exist
     const { key: dayKey, rec: dayRec } = getDaily(ts);
     if (dayRec.signals >= 2 || dayRec.slHits >= 2) {
       filterRejections.filter5SessionNewsCap += 1;
@@ -334,7 +326,6 @@ export async function runWalkForwardBacktest(): Promise<BacktestResult> {
     }
   }
 
-  // Aggregate stats
   let wins = 0;
   let losses = 0;
   let breakevens = 0;

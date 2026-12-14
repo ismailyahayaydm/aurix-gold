@@ -10,6 +10,11 @@ export const PAIR_SPECS: Record<MetalPair, PairSpec> = {
     decimals: 2,
     pipSize: 0.1,
     minStopBuffer: 2.5,
+    obImpulseDefault: 1.5,
+    obImpulseAdaptive: 1.3,
+    minWickPctA: 0.35,
+    minWickPctB: 0.25,
+    spreadAllowance: 0.4,
     yahooTickers: ['GC=F', 'XAUUSD=X'],
     twelveDataSymbol: 'XAU/USD',
     swissquotePair: ['XAU', 'USD'],
@@ -22,6 +27,11 @@ export const PAIR_SPECS: Record<MetalPair, PairSpec> = {
     decimals: 3,
     pipSize: 0.01,
     minStopBuffer: 0.12,
+    obImpulseDefault: 1.45,
+    obImpulseAdaptive: 1.25,
+    minWickPctA: 0.32,
+    minWickPctB: 0.22,
+    spreadAllowance: 0.06,
     yahooTickers: ['SI=F', 'XAGUSD=X'],
     twelveDataSymbol: 'XAG/USD',
     swissquotePair: ['XAG', 'USD'],
@@ -52,7 +62,6 @@ export function pointsToPips(pair: MetalPair, points: number): number {
 }
 
 export function getUsdBias(direction: SignalDirection): UsdBias {
-  // Both Gold and Silver are quoted vs USD: BUY metal = USD_SHORT; SELL metal = USD_LONG
   return direction === 'BUY' ? 'USD_SHORT' : 'USD_LONG';
 }
 

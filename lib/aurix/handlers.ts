@@ -1,6 +1,8 @@
+import fs from 'fs';
+import path from 'path';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { backtestToCsv, getLatestBacktestOrEmpty, runWalkForwardBacktest } from './backtester.js';
-import { readCachedFeed, readSignals, writeCachedFeed } from './cache.js';
+import { readCachedFeed, readSignals, writeCachedFeed, writeSignals } from './cache.js';
 import { evaluateNewsGuard, getMarketHoursState } from './calendar.js';
 import { computeUsdLock, runTickEvaluation } from './engine.js';
 import { ALL_FEEDS, isValidFeedId, isValidMetalPair } from './instruments.js';
@@ -290,10 +292,12 @@ export async function handleBacktestHydrate(req: ApiRequest, res: ApiResponse): 
   }
 }
 
-export async function handleBacktestRun(_req: ApiRequest, res: ApiResponse): Promise<void> {
+export async function handleBacktestRun(req: ApiRequest, res: ApiResponse): Promise<void> {
   try {
     res.setHeader('Cache-Control', 'no-store');
-    const result = await runWalkForwardBacktest();
+    const body = await parseBody(req);
+    const mode = (body.strategyMode as 'STRATEGY_A' | 'STRATEGY_B' | 'STRATEGY_C') || 'STRATEGY_B';
+    const result = await runWalkForwardBacktest(mode);
     sendJson(res, 200, result);
   } catch {
     sendJson(res, 500, { error: 'Walk-forward backtest execution failed' });
@@ -310,5 +314,18 @@ export async function handleBacktestCsv(_req: ApiRequest, res: ApiResponse): Pro
     res.end(csv);
   } catch {
     sendJson(res, 500, { error: 'Failed to export backtest CSV' });
+  }
+}
+
+export async function handleReset(_req: ApiRequest, res: ApiResponse): Promise<void> {
+  try {
+    writeSignals([]);
+    try {
+      const backtestFile = path.resolve('/tmp', 'aurix-gold-cache', 'backtest.json');
+      if (fs.existsSync(backtestFile)) fs.unlinkSync(backtestFile);
+    } catch {}
+    sendJson(res, 200, { success: true, message: 'History and track record reset successfully.' });
+  } catch {
+    sendJson(res, 500, { error: 'Failed to reset history' });
   }
 }

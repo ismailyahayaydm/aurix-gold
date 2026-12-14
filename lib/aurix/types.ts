@@ -34,6 +34,11 @@ export interface PairSpec {
   decimals: number;
   pipSize: number;
   minStopBuffer: number;
+  obImpulseDefault: number;
+  obImpulseAdaptive: number;
+  minWickPctA: number;
+  minWickPctB: number;
+  spreadAllowance: number;
   yahooTickers: string[];
   twelveDataSymbol: string;
   swissquotePair: [string, string];
