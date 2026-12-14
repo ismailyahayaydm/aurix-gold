@@ -1,0 +1,234 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Trader profile and risk/session preferences for Aurix Gold.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_.-]+$"
+        },
+        "bio": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 280
+        },
+        "avatarUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "coverUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "preferredSession": {
+          "type": "string",
+          "enum": ["LONDON", "NEW_YORK", "BOTH"]
+        },
+        "riskPercent": {
+          "type": "number"
+        },
+        "pushAlertsEnabled": {
+          "type": "boolean"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "handle",
+        "preferredSession",
+        "riskPercent",
+        "pushAlertsEnabled",
+        "theme",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Saved XAU/USD or XAG/USD signal and trade execution record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "signalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pair": {
+          "type": "string",
+          "enum": ["XAU/USD", "XAG/USD"]
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["BUY", "SELL"]
+        },
+        "entryPrice": {
+          "type": "number"
+        },
+        "stopLoss": {
+          "type": "number"
+        },
+        "tp1": {
+          "type": "number"
+        },
+        "tp2": {
+          "type": "number"
+        },
+        "riskPercent": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "ACTIVE", "TP1_HIT", "TP2_HIT", "SL_HIT", "EXPIRED", "SETTLED"]
+        },
+        "outcomePoints": {
+          "type": "number"
+        },
+        "rMultiple": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "timeframe": {
+          "type": "string",
+          "enum": ["M15", "H1", "H4"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "signalId",
+        "pair",
+        "direction",
+        "entryPrice",
+        "stopLoss",
+        "tp1",
+        "tp2",
+        "riskPercent",
+        "status",
+        "outcomePoints",
+        "rMultiple",
+        "notes",
+        "timeframe",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CandleCache": {
+      "title": "CandleCache",
+      "description": "Mirrored historical OHLC candle feed for Gold or Silver.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "feedId": {
+          "type": "string",
+          "enum": [
+            "XAU_USD_4h",
+            "XAU_USD_1h",
+            "XAU_USD_15min",
+            "XAG_USD_4h",
+            "XAG_USD_1h",
+            "XAG_USD_15min"
+          ]
+        },
+        "pair": {
+          "type": "string",
+          "enum": ["XAU/USD", "XAG/USD"]
+        },
+        "interval": {
+          "type": "string",
+          "enum": ["4h", "1h", "15min"]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "barCount": {
+          "type": "number"
+        },
+        "bars": {
+          "type": "array"
+        },
+        "syncedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "feedId",
+        "pair",
+        "interval",
+        "source",
+        "barCount",
+        "bars",
+        "syncedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/profiles/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private trader profile and Aurix Gold settings owned by {uid}."
+    },
+    "/profiles/{uid}/journal/{entryId}": {
+      "schema": { "$ref": "#/entities/JournalEntry" },
+      "description": "Saved trade journal entries scoped strictly under the owner's profile."
+    },
+    "/profiles/{uid}/candle_cache/{feedId}": {
+      "schema": { "$ref": "#/entities/CandleCache" },
+      "description": "Cached historical OHLC bars for XAU/USD and XAG/USD mirrored to Firestore."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Aurix Gold",
+  "description": "Automated Gold (XAU/USD) and Silver (XAG/USD) institutional Smart Money Concepts signal engine, live BBO quote stream, and walk-forward backtester.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

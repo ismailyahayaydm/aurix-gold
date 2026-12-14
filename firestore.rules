@@ -1,0 +1,242 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'handle', 'preferredSession',
+          'riskPercent', 'pushAlertsEnabled', 'theme', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'handle', 'bio', 'avatarUrl', 'coverUrl',
+          'preferredSession', 'riskPercent', 'pushAlertsEnabled', 'theme',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid == uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.handle is string
+        && data.handle.size() >= 2
+        && data.handle.size() <= 40
+        && data.handle.matches('^[a-zA-Z0-9_.-]+$')
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 280))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
+        && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 500))
+        && data.preferredSession in ['LONDON', 'NEW_YORK', 'BOTH']
+        && (data.riskPercent is int || data.riskPercent is float)
+        && data.riskPercent >= 0.1
+        && data.riskPercent <= 10.0
+        && data.pushAlertsEnabled is bool
+        && data.theme in ['dark', 'light']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: JournalEntry
+    function isValidJournalEntry(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'signalId', 'pair', 'direction', 'entryPrice', 'stopLoss',
+          'tp1', 'tp2', 'riskPercent', 'status', 'outcomePoints', 'rMultiple',
+          'notes', 'timeframe', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'signalId', 'pair', 'direction', 'entryPrice', 'stopLoss',
+          'tp1', 'tp2', 'riskPercent', 'status', 'outcomePoints', 'rMultiple',
+          'notes', 'timeframe', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid == uid
+        && isValidId(data.signalId)
+        && data.signalId.size() <= 100
+        && data.pair in ['XAU/USD', 'XAG/USD']
+        && data.direction in ['BUY', 'SELL']
+        && (data.entryPrice is int || data.entryPrice is float)
+        && data.entryPrice > 0
+        && (data.stopLoss is int || data.stopLoss is float)
+        && data.stopLoss > 0
+        && (data.tp1 is int || data.tp1 is float)
+        && data.tp1 > 0
+        && (data.tp2 is int || data.tp2 is float)
+        && data.tp2 > 0
+        && (data.riskPercent is int || data.riskPercent is float)
+        && data.riskPercent >= 0.1
+        && data.riskPercent <= 10.0
+        && data.status in ['PENDING', 'ACTIVE', 'TP1_HIT', 'TP2_HIT', 'SL_HIT', 'EXPIRED', 'SETTLED']
+        && (data.outcomePoints is int || data.outcomePoints is float)
+        && (data.rMultiple is int || data.rMultiple is float)
+        && data.notes is string
+        && data.notes.size() <= 1000
+        && data.timeframe in ['M15', 'H1', 'H4']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isTerminalJournalStatus(status) {
+      return status in ['TP2_HIT', 'SL_HIT', 'EXPIRED', 'SETTLED'];
+    }
+
+    // Validation Blueprint: CandleCache
+    function isValidFeedId(feedId) {
+      return feedId in [
+        'XAU_USD_4h',
+        'XAU_USD_1h',
+        'XAU_USD_15min',
+        'XAG_USD_4h',
+        'XAG_USD_1h',
+        'XAG_USD_15min'
+      ];
+    }
+
+    function isValidCandleCache(data, uid, feedId) {
+      return data.keys().hasAll([
+          'uid', 'feedId', 'pair', 'interval', 'source', 'barCount', 'bars', 'syncedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'feedId', 'pair', 'interval', 'source', 'barCount', 'bars', 'syncedAt'
+        ])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid == uid
+        && isValidFeedId(data.feedId)
+        && data.feedId == feedId
+        && data.pair in ['XAU/USD', 'XAG/USD']
+        && data.interval in ['4h', '1h', '15min']
+        && data.source is string
+        && data.source.size() >= 1
+        && data.source.size() <= 40
+        && (data.barCount is int || data.barCount is float)
+        && data.barCount >= 0
+        && data.barCount <= 2500
+        && data.bars is list
+        && data.bars.size() <= 2500
+        && (data.bars.size() == 0 || data.bars[0] is map)
+        && data.syncedAt is timestamp;
+    }
+
+    // Profiles Collection
+    match /profiles/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if isOwner(uid) && resource.data.uid == request.auth.uid;
+
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(uid)
+        && isOwner(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'handle', 'bio', 'avatarUrl', 'coverUrl',
+          'preferredSession', 'riskPercent', 'pushAlertsEnabled', 'theme', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      // Journal Subcollection (Master Gate checks parent profile ownership)
+      match /journal/{entryId} {
+        allow get: if isValidId(uid) && isValidId(entryId) && isOwner(uid)
+          && get(/databases/$(database)/documents/profiles/$(uid)).data.uid == request.auth.uid;
+
+        allow list: if isOwner(uid)
+          && resource.data.uid == request.auth.uid
+          && get(/databases/$(database)/documents/profiles/$(uid)).data.uid == request.auth.uid;
+
+        allow create: if isValidId(uid) && isValidId(entryId)
+          && isOwner(uid)
+          && isValidJournalEntry(incoming(), uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/profiles/$(uid))
+          && get(/databases/$(database)/documents/profiles/$(uid)).data.uid == request.auth.uid;
+
+        allow update: if isValidId(uid) && isValidId(entryId)
+          && isOwner(uid)
+          && isValidJournalEntry(incoming(), uid)
+          && incoming().uid == existing().uid
+          && incoming().signalId == existing().signalId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/profiles/$(uid)).data.uid == request.auth.uid
+          && (
+            // Action 1: Update notes on any entry (including terminal entries)
+            incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt'])
+            ||
+            // Action 2: Lifecycle state update only while not yet terminal
+            (!isTerminalJournalStatus(existing().status)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'outcomePoints', 'rMultiple', 'stopLoss', 'notes', 'updatedAt'
+              ]))
+          );
+
+        allow delete: if isValidId(uid) && isValidId(entryId) && isOwner(uid)
+          && get(/databases/$(database)/documents/profiles/$(uid)).data.uid == request.auth.uid;
+      }
+
+      // Candle Cache Subcollection (Master Gate checks parent profile ownership)
+      match /candle_cache/{feedId} {
+        allow get: if isValidId(uid) && isValidId(feedId) && isValidFeedId(feedId) && isOwner(uid)
+          && get(/databases/$(database)/documents/profiles/$(uid)).data.uid == request.auth.uid;
+
+        allow list: if isOwner(uid)
+          && resource.data.uid == request.auth.uid
+          && get(/databases/$(database)/documents/profiles/$(uid)).data.uid == request.auth.uid;
+
+        allow create: if isValidId(uid) && isValidId(feedId) && isValidFeedId(feedId)
+          && isOwner(uid)
+          && isValidCandleCache(incoming(), uid, feedId)
+          && incoming().syncedAt == request.time
+          && exists(/databases/$(database)/documents/profiles/$(uid))
+          && get(/databases/$(database)/documents/profiles/$(uid)).data.uid == request.auth.uid;
+
+        allow update: if isValidId(uid) && isValidId(feedId) && isValidFeedId(feedId)
+          && isOwner(uid)
+          && isValidCandleCache(incoming(), uid, feedId)
+          && incoming().uid == existing().uid
+          && incoming().feedId == existing().feedId
+          && incoming().syncedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'source', 'barCount', 'bars', 'syncedAt'
+          ])
+          && get(/databases/$(database)/documents/profiles/$(uid)).data.uid == request.auth.uid;
+
+        allow delete: if isValidId(uid) && isValidId(feedId) && isValidFeedId(feedId) && isOwner(uid)
+          && get(/databases/$(database)/documents/profiles/$(uid)).data.uid == request.auth.uid;
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="96" fill="#0B0F17" />
+  <rect x="40" y="40" width="432" height="432" rx="72" stroke="#D4AF37" stroke-opacity="0.25" stroke-width="4" />
+  <path d="M256 96L396 256L256 416L116 256L256 96Z" fill="url(#goldGrad)" />
+  <path d="M256 146L348 256L256 366L164 256L256 146Z" fill="#0B0F17" />
+  <path d="M256 190L310 256L256 322L202 256L256 190Z" fill="url(#goldGrad)" />
+  <defs>
+    <linearGradient id="goldGrad" x1="116" y1="96" x2="396" y2="416" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F6E27A" />
+      <stop offset="0.5" stop-color="#D4AF37" />
+      <stop offset="1" stop-color="#9A721C" />
+    </linearGradient>
+  </defs>
+</svg>

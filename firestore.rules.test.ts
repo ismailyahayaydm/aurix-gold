@@ -1,0 +1,101 @@
+/**
+ * Security Rules Verification Suite (Dirty Dozen Payloads)
+ * Run against Firebase Emulator Suite (`@firebase/rules-unit-testing`) when emulator is configured.
+ */
+
+export const DIRTY_DOZEN_PAYLOADS = [
+  {
+    name: '1. Cross-user profile read',
+    path: '/profiles/userA',
+    actorUid: 'userB',
+    operation: 'get',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '2. Identity spoofing on profile create',
+    path: '/profiles/userA',
+    actorUid: 'userA',
+    operation: 'create',
+    payload: { uid: 'userB', displayName: 'Spoof', handle: 'spoof', preferredSession: 'BOTH', riskPercent: 1, pushAlertsEnabled: false, theme: 'dark' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '3. Shadow field injection on profile',
+    path: '/profiles/userA',
+    actorUid: 'userA',
+    operation: 'create',
+    payload: { uid: 'userA', displayName: 'User', handle: 'user_a', preferredSession: 'BOTH', riskPercent: 1, pushAlertsEnabled: false, theme: 'dark', isAdmin: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '4. Client timestamp forgery on profile',
+    path: '/profiles/userA',
+    actorUid: 'userA',
+    operation: 'create',
+    payload: { uid: 'userA', displayName: 'User', handle: 'user_a', preferredSession: 'BOTH', riskPercent: 1, pushAlertsEnabled: false, theme: 'dark', createdAt: '2020-01-01T00:00:00Z' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '5. Immutable field mutation on profile update',
+    path: '/profiles/userA',
+    actorUid: 'userA',
+    operation: 'update',
+    payload: { uid: 'userB' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '6. Oversized bio poisoning',
+    path: '/profiles/userA',
+    actorUid: 'userA',
+    operation: 'update',
+    payload: { bio: 'x'.repeat(300) },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '7. Journal orphaned write without parent profile',
+    path: '/profiles/userUnregistered/journal/j1',
+    actorUid: 'userUnregistered',
+    operation: 'create',
+    payload: { uid: 'userUnregistered', signalId: 'sig_1', pair: 'XAU/USD', direction: 'BUY' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '8. Journal non-metal pair injection (GBP/USD)',
+    path: '/profiles/userA/journal/j1',
+    actorUid: 'userA',
+    operation: 'create',
+    payload: { uid: 'userA', signalId: 'sig_1', pair: 'GBP/USD', direction: 'BUY' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '9. Journal terminal status bypass',
+    path: '/profiles/userA/journal/j_tp2',
+    actorUid: 'userA',
+    operation: 'update',
+    payload: { status: 'ACTIVE', outcomePoints: 999 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '10. Journal cross-user list scraping',
+    path: '/profiles/userA/journal',
+    actorUid: 'userB',
+    operation: 'list',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '11. Candle cache invalid feedId',
+    path: '/profiles/userA/candle_cache/EUR_USD_1h',
+    actorUid: 'userA',
+    operation: 'create',
+    payload: { uid: 'userA', feedId: 'EUR_USD_1h', pair: 'XAU/USD', interval: '1h', source: 'yahoo', barCount: 1, bars: [] },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '12. Candle cache unbounded array poisoning',
+    path: '/profiles/userA/candle_cache/XAU_USD_1h',
+    actorUid: 'userA',
+    operation: 'create',
+    payload: { uid: 'userA', feedId: 'XAU_USD_1h', pair: 'XAU/USD', interval: '1h', source: 'yahoo', barCount: 3000, bars: Array(2501).fill({}) },
+    expected: 'PERMISSION_DENIED',
+  },
+];

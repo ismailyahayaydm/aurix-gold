@@ -1,0 +1,65 @@
+import type { FeedId, FeedInterval, MetalPair, PairSpec, SignalDirection, UsdBias } from './types';
+
+export const METAL_PAIRS: MetalPair[] = ['XAU/USD', 'XAG/USD'];
+
+export const PAIR_SPECS: Record<MetalPair, PairSpec> = {
+  'XAU/USD': {
+    pair: 'XAU/USD',
+    name: 'Gold Spot',
+    symbol: 'XAUUSD',
+    decimals: 2,
+    pipSize: 0.1,
+    minStopBuffer: 2.5,
+    yahooTickers: ['GC=F', 'XAUUSD=X'],
+    twelveDataSymbol: 'XAU/USD',
+    swissquotePair: ['XAU', 'USD'],
+    tradingViewSymbols: ['OANDA:XAUUSD', 'TVC:GOLD'],
+  },
+  'XAG/USD': {
+    pair: 'XAG/USD',
+    name: 'Silver Spot',
+    symbol: 'XAGUSD',
+    decimals: 3,
+    pipSize: 0.01,
+    minStopBuffer: 0.12,
+    yahooTickers: ['SI=F', 'XAGUSD=X'],
+    twelveDataSymbol: 'XAG/USD',
+    swissquotePair: ['XAG', 'USD'],
+    tradingViewSymbols: ['OANDA:XAGUSD', 'TVC:SILVER'],
+  },
+};
+
+export const ALL_FEEDS: { feedId: FeedId; pair: MetalPair; interval: FeedInterval }[] = [
+  { feedId: 'XAU_USD_4h', pair: 'XAU/USD', interval: '4h' },
+  { feedId: 'XAU_USD_1h', pair: 'XAU/USD', interval: '1h' },
+  { feedId: 'XAU_USD_15min', pair: 'XAU/USD', interval: '15min' },
+  { feedId: 'XAG_USD_4h', pair: 'XAG/USD', interval: '4h' },
+  { feedId: 'XAG_USD_1h', pair: 'XAG/USD', interval: '1h' },
+  { feedId: 'XAG_USD_15min', pair: 'XAG/USD', interval: '15min' },
+];
+
+export function roundPrice(pair: MetalPair, price: number): number {
+  const factor = Math.pow(10, PAIR_SPECS[pair].decimals);
+  return Math.round(price * factor) / factor;
+}
+
+export function formatPrice(pair: MetalPair, price: number): string {
+  return price.toFixed(PAIR_SPECS[pair].decimals);
+}
+
+export function pointsToPips(pair: MetalPair, points: number): number {
+  return Math.round((points / PAIR_SPECS[pair].pipSize) * 10) / 10;
+}
+
+export function getUsdBias(direction: SignalDirection): UsdBias {
+  // Both Gold and Silver are quoted vs USD: BUY metal = USD_SHORT; SELL metal = USD_LONG
+  return direction === 'BUY' ? 'USD_SHORT' : 'USD_LONG';
+}
+
+export function isValidMetalPair(value: unknown): value is MetalPair {
+  return value === 'XAU/USD' || value === 'XAG/USD';
+}
+
+export function isValidFeedId(value: unknown): value is FeedId {
+  return ALL_FEEDS.some((f) => f.feedId === value);
+}
