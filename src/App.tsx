@@ -74,7 +74,10 @@ function AurixGoldApp() {
       if (knownSignalIdsRef.current.size > 0) {
         for (const sig of data.signals) {
           if (!knownSignalIdsRef.current.has(sig.id)) {
-            dispatchSignalAlert(`Aurix Gold · ${sig.pair} ${sig.direction}`, `Entry ${sig.entryPrice} · SL ${sig.stopLoss}`);
+            dispatchSignalAlert(
+              `Aurix Gold · ${sig.pair} ${sig.direction} (${sig.entryTimeframe || sig.timeframe} · ${sig.signalTier === 'TIER_B_CONTINUATION' ? 'Tier B' : 'Tier A'})`,
+              `Entry ${sig.entryPrice} · SL ${sig.stopLoss}`,
+            );
           }
         }
       }

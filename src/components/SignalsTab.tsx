@@ -7,7 +7,6 @@ import {
   Check,
   Clock,
   Copy,
-  Lock,
   Moon,
   RefreshCw,
   Share2,
@@ -301,7 +300,7 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
         </div>
       </section>
 
-      {/* 2-Pair Switcher Cards + USD Correlation Lock Bar */}
+      {/* 2-Pair Switcher Cards + USD Correlation Advisory Bar */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
         {(['XAU/USD', 'XAG/USD'] as MetalPair[]).map((pair) => {
           const q = snapshot.quotes[pair];
@@ -348,31 +347,31 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
           );
         })}
 
-        {/* USD Correlation Lock Status Card */}
+        {/* USD Correlation Split-Risk Advisory Card */}
         <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 flex flex-col justify-between gap-2">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">USD Correlation Lock</span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">Max 1 / Bias</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">USD Correlation Advisory</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">Split-Risk · 0.5% Each</span>
           </div>
           <div className="grid grid-cols-2 gap-3 text-xs">
             <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
               {snapshot.usdLock.USD_LONG.locked ? (
-                <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
               ) : (
                 <Unlock className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
               )}
               <span className="truncate">
-                USD_LONG: {snapshot.usdLock.USD_LONG.locked ? snapshot.usdLock.USD_LONG.pair : 'Clear'}
+                USD_LONG: {snapshot.usdLock.USD_LONG.locked ? `Active (${snapshot.usdLock.USD_LONG.pair})` : 'Clear'}
               </span>
             </div>
             <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
               {snapshot.usdLock.USD_SHORT.locked ? (
-                <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
               ) : (
                 <Unlock className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
               )}
               <span className="truncate">
-                USD_SHORT: {snapshot.usdLock.USD_SHORT.locked ? snapshot.usdLock.USD_SHORT.pair : 'Clear'}
+                USD_SHORT: {snapshot.usdLock.USD_SHORT.locked ? `Active (${snapshot.usdLock.USD_SHORT.pair})` : 'Clear'}
               </span>
             </div>
           </div>
@@ -399,7 +398,8 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-              5-Filter Institutional SMC Gate ({selectedPair})
+              5-Filter Institutional SMC Gate ({selectedPair} ·{' '}
+              {activeEval.signalTier === 'TIER_B_CONTINUATION' ? 'Tier B Continuation' : 'Tier A Reversal'})
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               06:00–22:00 GMT Mon–Fri · ATR SL Buffer · TP1 1:1.5 (Break-Even) · TP2 1:3.0
@@ -419,20 +419,22 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
           {activeEval.filters.map((f) => {
             const badgeText =
-              f.id === 5 && !f.passed
-                ? 'FAIL'
-                : f.passed
-                  ? f.summary.includes('STRICT') || f.name.includes('Trend')
-                    ? 'STRICT PASS'
-                    : 'ADAPTIVE PASS'
-                  : 'WAIT';
+              f.id === 4 && f.classification
+                ? f.classification
+                : f.id === 5 && !f.passed
+                  ? 'FAIL'
+                  : f.passed
+                    ? f.signalTier === 'TIER_B_CONTINUATION' || f.summary.includes('ADAPTIVE')
+                      ? 'ADAPTIVE PASS'
+                      : 'STRICT PASS'
+                    : 'WAIT';
 
             const badgeColor =
-              badgeText === 'STRICT PASS' || badgeText === 'ADAPTIVE PASS'
-                ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/30'
-                : badgeText === 'FAIL'
-                  ? 'text-rose-600 dark:text-rose-400 bg-rose-500/10 border-rose-500/30'
-                  : 'text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/30';
+              f.passed
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : badgeText === 'FAIL' || badgeText === 'INVALID SETUP'
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-amber-600 dark:text-amber-400';
 
             return (
               <div
@@ -442,7 +444,7 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-medium text-slate-500 dark:text-slate-400">Filter {f.id}</span>
-                    <span className={`px-2 py-0.5 text-[10px] font-bold rounded border ${badgeColor}`}>
+                    <span className={`font-semibold tracking-tight whitespace-nowrap ${badgeColor}`}>
                       {badgeText}
                     </span>
                   </div>
@@ -486,16 +488,18 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
               No active or pending {selectedPair} setup meets all 5 institutional gates right now.
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xl mx-auto">
-              Aurix Gold only issues signals when H4 EMA 50/200 trend, unmitigated H1 Order Block (&gt;1.5x ATR),
-              fractal liquidity sweep, M15 BOS + FVG midpoint, and session/news/USD-lock rules align simultaneously.
+              Aurix Gold only issues signals when H4 EMA 50/200 trend, unmitigated H1 Order Block,
+              adaptive liquidity sweep, M15 or M5 closed-candle BOS + clean FVG midpoint, and session, news &amp; daily risk rules align simultaneously.
             </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {allOpenSignals.map((sig) => {
               const isSaved = savedIds.has(sig.id);
+              const correlatedOverlap = allOpenSignals.find((o) => o.pair !== sig.pair && o.usdBias === sig.usdBias);
+              const entryTf = sig.entryTimeframe || sig.timeframe;
               const priceLevels = [
-                { key: 'entry', label: 'Entry (FVG Mid)', value: formatPrice(sig.pair, sig.entryPrice) },
+                { key: 'entry', label: `Entry (${entryTf} FVG Mid)`, value: formatPrice(sig.pair, sig.entryPrice) },
                 {
                   key: 'sl',
                   label: sig.movedToBreakeven ? 'Stop-Loss (BE)' : 'Stop-Loss',
@@ -513,10 +517,11 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                        {sig.pair} · {sig.direction}
+                        {sig.pair} · {sig.direction} · {entryTf} CONFIRMED
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {sig.usdBias} · {sig.status.replace('_', ' ')} · Risk {profile.riskPercent}%
+                        {sig.signalTier === 'TIER_B_CONTINUATION' ? 'Tier B Continuation' : 'Tier A Reversal'} ·{' '}
+                        {sig.usdBias} · {entryTf} Trigger · {sig.status.replace('_', ' ')} · Risk {profile.riskPercent}%
                       </p>
                     </div>
                     <button
@@ -564,6 +569,12 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
                       );
                     })}
                   </div>
+
+                  {correlatedOverlap && (
+                    <p className="text-xs text-amber-700 dark:text-amber-300 pt-2 border-t border-stone-200 dark:border-slate-800">
+                      Split-Risk Advisory: {sig.pair} &amp; {correlatedOverlap.pair} share {sig.usdBias} — consider 0.5% risk per pair on a single account.
+                    </p>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-stone-200 dark:border-slate-800">
                     <span>SL Buffer: {formatPrice(sig.pair, sig.slBuffer)}</span>

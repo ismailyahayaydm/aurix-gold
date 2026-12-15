@@ -245,11 +245,14 @@ export function resample1hTo4h(bars1h: OhlcBar[]): OhlcBar[] {
 }
 
 /**
- * Zero-Warmup OHLC Fallback: Yahoo Finance historical bars (15m, 1h, and resampled 4h)
+ * Zero-Warmup OHLC Fallback: Yahoo Finance historical bars (5m, 15m, 1h, and resampled 4h)
  */
 async function fetchYahooOhlc(pair: MetalPair, interval: FeedInterval): Promise<OhlcBar[]> {
-  const yahooInterval = interval === '15min' ? '15m' : '1h';
-  const yahooRange = interval === '15min' ? '60d' : interval === '1h' ? '180d' : '730d';
+  const yahooInterval =
+    interval === '5min' ? '5m' : interval === '15min' ? '15m' : '1h';
+  const yahooRange =
+    interval === '5min' ? '30d' : interval === '15min' ? '60d' : interval === '1h' ? '180d' : '730d';
+  const maxBars = interval === '5min' ? 6500 : interval === '15min' ? 2500 : 1800;
 
   for (const ticker of PAIR_SPECS[pair].yahooTickers) {
     try {
@@ -300,7 +303,7 @@ async function fetchYahooOhlc(pair: MetalPair, interval: FeedInterval): Promise<
 
       if (bars.length < 30) continue;
       const finalBars = interval === '4h' ? resample1hTo4h(bars) : bars;
-      return finalBars.slice(-1800);
+      return finalBars.slice(-maxBars);
     } catch {
       continue;
     }
@@ -334,7 +337,7 @@ async function fetchTwelveDataOhlc(
   markTwelveDataRequestMs(Date.now());
   try {
     const symbol = PAIR_SPECS[pair].twelveDataSymbol;
-    const outputsize = interval === '15min' ? 1200 : 1000;
+    const outputsize = interval === '5min' ? 2000 : interval === '15min' ? 1200 : 1000;
     const url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(
       symbol,
     )}&interval=${interval}&outputsize=${outputsize}&format=JSON&apikey=${encodeURIComponent(apiKey)}`;
@@ -390,7 +393,14 @@ export async function getFeedBars(
   }
 
   const cached = readCachedFeed(feedId);
-  const ttlMs = meta.interval === '15min' ? 4 * 60_000 : meta.interval === '1h' ? 12 * 60_000 : 30 * 60_000;
+  const ttlMs =
+    meta.interval === '5min'
+      ? 2 * 60_000
+      : meta.interval === '15min'
+        ? 4 * 60_000
+        : meta.interval === '1h'
+          ? 12 * 60_000
+          : 30 * 60_000;
   if (cached && cached.bars.length > 50 && !options.forceRefresh && Date.now() - cached.syncedAt < ttlMs) {
     return { feed: cached, cooldownRemainingMs: 0 };
   }
@@ -434,7 +444,7 @@ export async function getFeedBars(
 }
 
 /**
- * Fetches all 3 timeframes (M15, H1, H4) for a MetalPair and folds the live Bid/Ask mid price
+ * Fetches all 4 timeframes (M5, M15, H1, H4) for a MetalPair and folds the live Bid/Ask mid price
  * into the rightmost forming candle tick-by-tick.
  */
 export async function getPairMultiTimeframeCandles(
@@ -442,7 +452,8 @@ export async function getPairMultiTimeframeCandles(
   liveQuote?: LiveQuote,
 ): Promise<Record<Timeframe, OhlcBar[]>> {
   const prefix = pair === 'XAU/USD' ? 'XAU_USD' : 'XAG_USD';
-  const [f15, f1h, f4h] = await Promise.all([
+  const [f5, f15, f1h, f4h] = await Promise.all([
+    getFeedBars(`${prefix}_5min` as FeedId),
     getFeedBars(`${prefix}_15min` as FeedId),
     getFeedBars(`${prefix}_1h` as FeedId),
     getFeedBars(`${prefix}_4h` as FeedId),
@@ -475,6 +486,7 @@ export async function getPairMultiTimeframeCandles(
   };
 
   return {
+    M5: applyLiveTick(f5.feed.bars, 5 * 60_000),
     M15: applyLiveTick(f15.feed.bars, 15 * 60_000),
     H1: applyLiveTick(f1h.feed.bars, 3600_000),
     H4: applyLiveTick(f4h.feed.bars, 4 * 3600_000),

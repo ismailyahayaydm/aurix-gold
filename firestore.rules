@@ -96,7 +96,7 @@ service cloud.firestore {
         && (data.rMultiple is int || data.rMultiple is float)
         && data.notes is string
         && data.notes.size() <= 1000
-        && data.timeframe in ['M15', 'H1', 'H4']
+        && data.timeframe in ['M5', 'M15', 'H1', 'H4']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -111,9 +111,11 @@ service cloud.firestore {
         'XAU_USD_4h',
         'XAU_USD_1h',
         'XAU_USD_15min',
+        'XAU_USD_5min',
         'XAG_USD_4h',
         'XAG_USD_1h',
-        'XAG_USD_15min'
+        'XAG_USD_15min',
+        'XAG_USD_5min'
       ];
     }
 
@@ -130,7 +132,7 @@ service cloud.firestore {
         && isValidFeedId(data.feedId)
         && data.feedId == feedId
         && data.pair in ['XAU/USD', 'XAG/USD']
-        && data.interval in ['4h', '1h', '15min']
+        && data.interval in ['4h', '1h', '15min', '5min']
         && data.source is string
         && data.source.size() >= 1
         && data.source.size() <= 40

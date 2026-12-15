@@ -27,7 +27,7 @@ export function computeDailyRisk(signals: TradingSignal[], nowMs: number = Date.
   return {
     utcDate: today,
     signalsToday: todaysSignals.length,
-    maxSignalsPerDay: 2,
+    maxSignalsPerDay: 4,
     slHitsToday,
     maxSlHitsPerDay: 2,
     halted: slHitsToday >= 2,
@@ -118,7 +118,7 @@ let lastTickTimestamp = Date.now();
 /**
  * Processes live prices against existing PENDING/ACTIVE/TP1_HIT signals,
  * enforces 22:00 GMT rollover / weekend auto-settlement & 15m pre-news cancellation,
- * and evaluates new setups across XAU/USD & XAG/USD while enforcing USD Correlation Lock.
+ * and evaluates new setups across XAU/USD & XAG/USD independently with USD Split-Risk tracking.
  */
 export async function runTickEvaluation(nowMs: number = Date.now()): Promise<DashboardSnapshot> {
   lastTickTimestamp = nowMs;
@@ -166,7 +166,7 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
       if (nowMs >= sig.expiresAt) {
         sig.status = 'EXPIRED';
         sig.closedAt = nowMs;
-        sig.closeReason = '90m pending order expiry';
+        sig.closeReason = `${(sig.entryTimeframe || sig.timeframe) === 'M5' ? '60m' : '120m'} pending order expiry`;
         mutated = true;
         continue;
       }
@@ -272,56 +272,73 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
 
     const evaluation = evaluateFiveFilterStrategy({
       pair,
+      m5: candles[pair].M5,
       m15: candles[pair].M15,
       h1: candles[pair].H1,
       h4: candles[pair].H4,
       nowMs,
+      currentSpread: quotes[pair].spread,
       dailyRisk,
       usdLock,
+      filter4Mode: 'AUTO_DUAL',
+      excludeFormingBars: true,
     });
     evaluations[pair] = evaluation;
 
-    // Auto-issue live signal if all 5 filters pass, no identical open pair signal exists, and USD lock allows
+    // Duplicate signal prevention: open pair trade OR identical FVG setup already logged recently
     const alreadyOpenOnPair = signals.some(
       (s) => s.pair === pair && (s.status === 'PENDING' || s.status === 'ACTIVE' || s.status === 'TP1_HIT'),
     );
+    const duplicateFvg =
+      evaluation.proposedSetup !== null &&
+      signals.some(
+        (s) =>
+          s.pair === pair &&
+          s.direction === evaluation.proposedSetup!.direction &&
+          s.fvgTimestampMs === evaluation.proposedSetup!.fvgTimestampMs &&
+          s.timeframe === evaluation.proposedSetup!.timeframe,
+      );
 
-    if (evaluation.allPassed && evaluation.proposedSetup && !alreadyOpenOnPair) {
+    if (evaluation.allPassed && evaluation.proposedSetup && !alreadyOpenOnPair && !duplicateFvg) {
       const setup = evaluation.proposedSetup;
       const usdBias = getUsdBias(setup.direction);
-      if (!usdLock[usdBias].locked) {
-        const sessionClose = new Date(nowMs);
-        sessionClose.setUTCHours(22, 0, 0, 0);
-        const ninetyMin = nowMs + 90 * 60_000;
-        const expiresAt = Math.min(ninetyMin, sessionClose.getTime());
+      const sessionClose = new Date(nowMs);
+      sessionClose.setUTCHours(22, 0, 0, 0);
+      // M5 pending setups expire in 60 minutes; M15 pending setups expire in 120 minutes
+      const expiryMinutes = setup.timeframe === 'M5' ? 60 : 120;
+      const expiryWindow = nowMs + expiryMinutes * 60_000;
+      const expiresAt = Math.min(expiryWindow, sessionClose.getTime());
 
-        const newSignal: TradingSignal = {
-          id: `sig_${pair.replace('/', '')}_${nowMs}`,
-          pair,
-          direction: setup.direction,
-          usdBias,
-          status: 'PENDING',
-          entryPrice: setup.entryPrice,
-          stopLoss: setup.stopLoss,
-          initialStopLoss: setup.stopLoss,
-          tp1: setup.tp1,
-          tp2: setup.tp2,
-          riskPoints: setup.riskDistance,
-          slBuffer: setup.slBuffer,
-          movedToBreakeven: false,
-          outcomePoints: 0,
-          rMultiple: 0,
-          timeframe: 'M15',
-          createdAt: nowMs,
-          activatedAt: null,
-          closedAt: null,
-          expiresAt,
-          closeReason: null,
-          filtersSnapshot: evaluation.filters,
-        };
-        signals.unshift(newSignal);
-        mutated = true;
-      }
+      const newSignal: TradingSignal = {
+        id: `sig_${pair.replace('/', '')}_${nowMs}`,
+        pair,
+        direction: setup.direction,
+        usdBias,
+        status: 'PENDING',
+        entryPrice: setup.entryPrice,
+        stopLoss: setup.stopLoss,
+        initialStopLoss: setup.stopLoss,
+        tp1: setup.tp1,
+        tp2: setup.tp2,
+        riskPoints: setup.riskDistance,
+        slBuffer: setup.slBuffer,
+        movedToBreakeven: false,
+        outcomePoints: 0,
+        rMultiple: 0,
+        timeframe: setup.timeframe,
+        entryTimeframe: setup.timeframe,
+        classification: evaluation.filter4Classification,
+        signalTier: evaluation.signalTier,
+        fvgTimestampMs: setup.fvgTimestampMs,
+        createdAt: nowMs,
+        activatedAt: null,
+        closedAt: null,
+        expiresAt,
+        closeReason: null,
+        filtersSnapshot: evaluation.filters,
+      };
+      signals.unshift(newSignal);
+      mutated = true;
     }
   }
 

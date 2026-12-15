@@ -118,7 +118,7 @@ export const MultiTimeframeChart: React.FC<MultiTimeframeChartProps> = ({
               {pair} Multi-Timeframe Structure
             </h2>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              {timeframe} Live Candles · H1 OB · M15 FVG · H4 EMA 50/200
+              {timeframe} Live Candles · H1 OB · {annotations.fvg ? `${annotations.fvg.timeframe} FVG` : 'M5/M15 FVG'} · H4 EMA 50/200
             </span>
           </div>
           {hoveredBar && (
@@ -135,7 +135,7 @@ export const MultiTimeframeChart: React.FC<MultiTimeframeChartProps> = ({
         </div>
 
         <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-stone-100 dark:bg-slate-800/90 border border-stone-200 dark:border-slate-700/60">
-          {(['M15', 'H1', 'H4'] as Timeframe[]).map((tf) => (
+          {(['M5', 'M15', 'H1', 'H4'] as Timeframe[]).map((tf) => (
             <button
               key={tf}
               type="button"
@@ -295,7 +295,7 @@ export const MultiTimeframeChart: React.FC<MultiTimeframeChartProps> = ({
                   fill="#F59E0B"
                   className="font-mono"
                 >
-                  M15 FVG Mid {formatPrice(pair, annotations.fvg.midpoint)}
+                  {annotations.fvg.timeframe} FVG Mid {formatPrice(pair, annotations.fvg.midpoint)}
                 </text>
               </g>
             )}
@@ -421,6 +421,7 @@ export const MultiTimeframeChart: React.FC<MultiTimeframeChartProps> = ({
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-2 border-t border-stone-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
         <span>H1 ATR: <strong className="font-mono text-slate-900 dark:text-slate-100">{formatPrice(pair, annotations.h1Atr)}</strong></span>
         <span>M15 ATR: <strong className="font-mono text-slate-900 dark:text-slate-100">{formatPrice(pair, annotations.m15Atr)}</strong></span>
+        <span>M5 ATR: <strong className="font-mono text-slate-900 dark:text-slate-100">{formatPrice(pair, annotations.m5Atr)}</strong></span>
         {annotations.orderBlock && (
           <span>
             H1 OB: <strong className="font-mono text-slate-900 dark:text-slate-100">
@@ -430,7 +431,7 @@ export const MultiTimeframeChart: React.FC<MultiTimeframeChartProps> = ({
         )}
         {annotations.fvg && (
           <span>
-            M15 FVG Mid: <strong className="font-mono text-amber-600 dark:text-amber-400">
+            {annotations.fvg.timeframe} FVG Mid: <strong className="font-mono text-amber-600 dark:text-amber-400">
               {formatPrice(pair, annotations.fvg.midpoint)}
             </strong>
           </span>

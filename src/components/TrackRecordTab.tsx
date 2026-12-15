@@ -78,6 +78,7 @@ export const TrackRecordTab: React.FC<TrackRecordTabProps> = ({ snapshot }) => {
               <thead>
                 <tr className="border-b border-stone-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                   <th className="py-3 px-4 font-medium">Pair</th>
+                  <th className="py-3 px-4 font-medium">TF / Tier</th>
                   <th className="py-3 px-4 font-medium">Side</th>
                   <th className="py-3 px-4 font-medium">Status</th>
                   <th className="py-3 px-4 font-medium text-right">Entry</th>
@@ -91,6 +92,9 @@ export const TrackRecordTab: React.FC<TrackRecordTabProps> = ({ snapshot }) => {
                 {signals.map((s) => (
                   <tr key={s.id} className="hover:bg-stone-50 dark:hover:bg-slate-800/40">
                     <td className="py-3 px-4 font-sans font-semibold text-slate-900 dark:text-slate-100">{s.pair}</td>
+                    <td className="py-3 px-4 font-mono text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                      {s.entryTimeframe || s.timeframe} · {s.signalTier === 'TIER_B_CONTINUATION' ? 'B' : 'A'}
+                    </td>
                     <td className={`py-3 px-4 font-semibold ${s.direction === 'BUY' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {s.direction}
                     </td>

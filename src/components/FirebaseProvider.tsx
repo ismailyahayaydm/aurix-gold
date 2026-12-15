@@ -412,7 +412,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const uid = user.uid;
     const path = `profiles/${uid}/candle_cache`;
     try {
-      const q = query(collection(db, 'profiles', uid, 'candle_cache'), where('uid', '==', uid), limit(6));
+      const q = query(collection(db, 'profiles', uid, 'candle_cache'), where('uid', '==', uid), limit(8));
       const snap = await getDocs(q);
       let hydrated = 0;
       for (const d of snap.docs) {

@@ -1,15 +1,21 @@
 import { evaluateNewsGuard, getMarketHoursState } from './calendar.js';
 import { getUsdBias, PAIR_SPECS, roundPrice } from './instruments.js';
 import type {
+  BacktestMode,
   ChartAnnotations,
   DailyRiskState,
+  EntryTimeframe,
+  Filter4Classification,
   FilterResult,
   MetalPair,
   OhlcBar,
   PairEvaluation,
   SignalDirection,
+  SignalTier,
   UsdLockState,
 } from './types.js';
+
+export type Filter4EvaluationMode = 'AUTO_DUAL' | BacktestMode;
 
 export function computeEma(values: number[], period: number): number | null {
   if (values.length < period) return null;
@@ -37,6 +43,19 @@ export function computeAtr(bars: OhlcBar[], period: number = 14): number {
   return slice.reduce((a, b) => a + b, 0) / Math.max(1, slice.length);
 }
 
+/**
+ * Strips any still-forming candle at the current interval bucket to prevent repainting.
+ */
+function getClosedCandles(bars: OhlcBar[], intervalMs: number, nowMs: number, excludeForming: boolean): OhlcBar[] {
+  if (!excludeForming || bars.length === 0) return bars;
+  const currentBucket = Math.floor(nowMs / intervalMs) * intervalMs;
+  const last = bars[bars.length - 1];
+  if (last.t >= currentBucket) {
+    return bars.slice(0, -1);
+  }
+  return bars;
+}
+
 export interface DetectedOb {
   high: number;
   low: number;
@@ -46,12 +65,15 @@ export interface DetectedOb {
   timestampMs: number;
   index: number;
   mode: 'STRICT' | 'ADAPTIVE';
+  tier: SignalTier;
+  zoneKind: 'OB' | 'H1_FVG';
 }
 
 function detectFreshH1OrderBlock(
   h1: OhlcBar[],
   bias: SignalDirection,
   h1Atr: number,
+  pair: MetalPair,
   allowAdaptive: boolean = true,
   currentPrice: number = 0,
 ): { ob: DetectedOb | null; waitReason: string } {
@@ -59,10 +81,12 @@ function detectFreshH1OrderBlock(
     return { ob: null, waitReason: 'Insufficient H1 bars or zero ATR for Order Block detection' };
   }
 
-  const thresholdDefault = 1.5;
-  const thresholdAdaptive = 1.3;
+  const spec = PAIR_SPECS[pair];
+  const thresholdDefault = spec.obImpulseDefault;
+  const thresholdAdaptive = spec.obImpulseAdaptive;
 
-  const start = Math.max(2, h1.length - 36);
+  // Scan up to 72 H1 bars (~3 trading days): 36h strict/adaptive -> Tier A; 36-72h or H1 FVG -> Tier B Continuation
+  const start = Math.max(2, h1.length - 72);
   const candidates: { ob: DetectedOb; score: number }[] = [];
 
   for (let i = h1.length - 2; i >= start; i--) {
@@ -71,79 +95,156 @@ function detectFreshH1OrderBlock(
     const range = impulse.h - impulse.l;
     const body = Math.abs(impulse.c - impulse.o);
     const impulseRatio = Math.max(range, body) / h1Atr;
+    const isWithin36 = i >= h1.length - 36;
 
     const meetsDefault = impulseRatio >= thresholdDefault;
-    const meetsAdaptive = allowAdaptive && impulseRatio >= thresholdAdaptive;
+    const meetsAdaptive = allowAdaptive && impulseRatio >= (isWithin36 ? thresholdAdaptive : thresholdAdaptive * 0.9);
 
-    if (!meetsDefault && !meetsAdaptive) continue;
-
-    if (bias === 'BUY' && impulse.c > impulse.o && obCandle.c <= obCandle.o) {
-      const obLow = obCandle.l;
-      const obHigh = obCandle.h;
-      let touches = 0;
-      let invalidated = false;
-      for (let j = i + 1; j < h1.length; j++) {
-        if (h1[j].c < obLow) {
-          invalidated = true;
-          break;
+    if (meetsDefault || meetsAdaptive) {
+      if (bias === 'BUY' && impulse.c > impulse.o && obCandle.c <= obCandle.o) {
+        const obLow = obCandle.l;
+        const obHigh = obCandle.h;
+        let touches = 0;
+        let invalidated = false;
+        for (let j = i + 1; j < h1.length; j++) {
+          if (h1[j].c < obLow) {
+            invalidated = true;
+            break;
+          }
+          if (h1[j].l <= obHigh && h1[j].h >= obLow) {
+            touches++;
+          }
         }
-        if (h1[j].l <= obHigh && h1[j].h >= obLow) {
-          touches++;
+        if (!invalidated && touches <= 2) {
+          const midpoint = (obHigh + obLow) / 2;
+          const dist = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
+          const barsAgo = h1.length - 1 - i;
+          const score = impulseRatio * 5 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.06 + (isWithin36 ? 2 : 0);
+          candidates.push({
+            ob: {
+              high: obHigh,
+              low: obLow,
+              direction: 'BUY',
+              touches,
+              impulseRatio: Number(impulseRatio.toFixed(2)),
+              timestampMs: obCandle.t,
+              index: i - 1,
+              mode: meetsDefault ? 'STRICT' : 'ADAPTIVE',
+              tier: isWithin36 ? 'TIER_A_REVERSAL' : 'TIER_B_CONTINUATION',
+              zoneKind: 'OB',
+            },
+            score,
+          });
         }
       }
-      if (!invalidated && touches <= 2) {
-        const midpoint = (obHigh + obLow) / 2;
-        const dist = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
-        const barsAgo = h1.length - 1 - i;
-        const score = (impulseRatio * 5) - (dist / (h1Atr || 1) * 2) - (barsAgo * 0.1);
-        candidates.push({
-          ob: {
-            high: obHigh,
-            low: obLow,
-            direction: 'BUY',
-            touches,
-            impulseRatio: Number(impulseRatio.toFixed(2)),
-            timestampMs: obCandle.t,
-            index: i - 1,
-            mode: meetsDefault ? 'STRICT' : 'ADAPTIVE',
-          },
-          score,
-        });
+
+      if (bias === 'SELL' && impulse.c < impulse.o && obCandle.c >= obCandle.o) {
+        const obLow = obCandle.l;
+        const obHigh = obCandle.h;
+        let touches = 0;
+        let invalidated = false;
+        for (let j = i + 1; j < h1.length; j++) {
+          if (h1[j].c > obHigh) {
+            invalidated = true;
+            break;
+          }
+          if (h1[j].h >= obLow && h1[j].l <= obHigh) {
+            touches++;
+          }
+        }
+        if (!invalidated && touches <= 2) {
+          const midpoint = (obHigh + obLow) / 2;
+          const dist = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
+          const barsAgo = h1.length - 1 - i;
+          const score = impulseRatio * 5 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.06 + (isWithin36 ? 2 : 0);
+          candidates.push({
+            ob: {
+              high: obHigh,
+              low: obLow,
+              direction: 'SELL',
+              touches,
+              impulseRatio: Number(impulseRatio.toFixed(2)),
+              timestampMs: obCandle.t,
+              index: i - 1,
+              mode: meetsDefault ? 'STRICT' : 'ADAPTIVE',
+              tier: isWithin36 ? 'TIER_A_REVERSAL' : 'TIER_B_CONTINUATION',
+              zoneKind: 'OB',
+            },
+            score,
+          });
+        }
       }
     }
 
-    if (bias === 'SELL' && impulse.c < impulse.o && obCandle.c >= obCandle.o) {
-      const obLow = obCandle.l;
-      const obHigh = obCandle.h;
-      let touches = 0;
-      let invalidated = false;
-      for (let j = i + 1; j < h1.length; j++) {
-        if (h1[j].c > obHigh) {
-          invalidated = true;
-          break;
+    // Tier B Continuation Zone: Unmitigated H1 Institutional Fair Value Gap (>= 0.28x H1 ATR)
+    const c0 = h1[i - 2];
+    const c1 = h1[i - 1];
+    const c2 = h1[i];
+    if (c0 && c1 && c2) {
+      if (bias === 'BUY' && c0.h < c2.l && c1.c > c1.o && c2.l - c0.h >= 0.28 * h1Atr) {
+        let invalidated = false;
+        let touches = 0;
+        for (let j = i + 1; j < h1.length; j++) {
+          if (h1[j].c < c0.h) {
+            invalidated = true;
+            break;
+          }
+          if (h1[j].l <= c2.l && h1[j].h >= c0.h) touches++;
         }
-        if (h1[j].h >= obLow && h1[j].l <= obHigh) {
-          touches++;
+        if (!invalidated && touches <= 2) {
+          const mid = (c2.l + c0.h) / 2;
+          const dist = currentPrice > 0 ? Math.abs(mid - currentPrice) : 0;
+          const barsAgo = h1.length - 1 - i;
+          const score = 2.6 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.06;
+          candidates.push({
+            ob: {
+              high: c2.l,
+              low: c0.h,
+              direction: 'BUY',
+              touches,
+              impulseRatio: Number((Math.abs(c1.c - c1.o) / h1Atr).toFixed(2)),
+              timestampMs: c1.t,
+              index: i - 1,
+              mode: 'ADAPTIVE',
+              tier: 'TIER_B_CONTINUATION',
+              zoneKind: 'H1_FVG',
+            },
+            score,
+          });
         }
       }
-      if (!invalidated && touches <= 2) {
-        const midpoint = (obHigh + obLow) / 2;
-        const dist = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
-        const barsAgo = h1.length - 1 - i;
-        const score = (impulseRatio * 5) - (dist / (h1Atr || 1) * 2) - (barsAgo * 0.1);
-        candidates.push({
-          ob: {
-            high: obHigh,
-            low: obLow,
-            direction: 'SELL',
-            touches,
-            impulseRatio: Number(impulseRatio.toFixed(2)),
-            timestampMs: obCandle.t,
-            index: i - 1,
-            mode: meetsDefault ? 'STRICT' : 'ADAPTIVE',
-          },
-          score,
-        });
+
+      if (bias === 'SELL' && c0.l > c2.h && c1.c < c1.o && c0.l - c2.h >= 0.28 * h1Atr) {
+        let invalidated = false;
+        let touches = 0;
+        for (let j = i + 1; j < h1.length; j++) {
+          if (h1[j].c > c0.l) {
+            invalidated = true;
+            break;
+          }
+          if (h1[j].h >= c2.h && h1[j].l <= c0.l) touches++;
+        }
+        if (!invalidated && touches <= 2) {
+          const mid = (c0.l + c2.h) / 2;
+          const dist = currentPrice > 0 ? Math.abs(mid - currentPrice) : 0;
+          const barsAgo = h1.length - 1 - i;
+          const score = 2.6 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.06;
+          candidates.push({
+            ob: {
+              high: c0.l,
+              low: c2.h,
+              direction: 'SELL',
+              touches,
+              impulseRatio: Number((Math.abs(c1.c - c1.o) / h1Atr).toFixed(2)),
+              timestampMs: c1.t,
+              index: i - 1,
+              mode: 'ADAPTIVE',
+              tier: 'TIER_B_CONTINUATION',
+              zoneKind: 'H1_FVG',
+            },
+            score,
+          });
+        }
       }
     }
   }
@@ -151,7 +252,7 @@ function detectFreshH1OrderBlock(
   if (candidates.length === 0) {
     return {
       ob: null,
-      waitReason: `No unmitigated H1 Order Block found meeting impulse/recency criteria`,
+      waitReason: `No unmitigated H1 Order Block or H1 Imbalance found (${thresholdAdaptive}x/${thresholdDefault}x ATR, 72h)`,
     };
   }
 
@@ -165,6 +266,7 @@ export interface SweepConfirmationResult {
   timestampMs: number;
   sweepExtreme: number;
   method: 'METHOD_A_CLASSIC' | 'METHOD_B_RECLAIM' | 'METHOD_C_DISPLACEMENT';
+  tier: SignalTier;
   detail: string;
 }
 
@@ -194,7 +296,7 @@ function detectLiquidityConfirmation(
     }
   }
 
-  const recentBars = source.slice(-12);
+  const recentBars = source.slice(-20);
   if (bias === 'BUY') {
     const lowFractals = fractals.filter((f) => f.kind === 'LOW');
     for (let r = recentBars.length - 1; r >= 0; r--) {
@@ -203,12 +305,11 @@ function detectLiquidityConfirmation(
       const lowerWick = Math.min(bar.o, bar.c) - bar.l;
       const wickPct = lowerWick / range;
 
-      const nearOb = !ob || (bar.l <= ob.high * 1.004 && bar.c >= ob.low * 0.996);
+      const nearObStrict = !ob || (bar.l <= ob.high * 1.005 && bar.c >= ob.low * 0.995);
       const swept = lowFractals.find((f) => bar.l < f.price);
 
       if (swept) {
-        // Method A: Classic Sweep (wick >= minWickPctA & closes back inside)
-        if (wickPct >= spec.minWickPctA && bar.c > swept.price && nearOb) {
+        if (wickPct >= spec.minWickPctA && bar.c > swept.price) {
           return {
             sweep: {
               sweptLevel: swept.price,
@@ -216,14 +317,13 @@ function detectLiquidityConfirmation(
               timestampMs: bar.t,
               sweepExtreme: bar.l,
               method: 'METHOD_A_CLASSIC',
-              detail: `Method A Classic Sweep: Swept ${swept.price.toFixed(spec.decimals)}, wick ${(wickPct * 100).toFixed(1)}% >= ${spec.minWickPctA * 100}%`,
+              tier: nearObStrict ? 'TIER_A_REVERSAL' : 'TIER_B_CONTINUATION',
+              detail: `Method A Classic Sweep @ ${swept.price.toFixed(spec.decimals)} (${(wickPct * 100).toFixed(0)}% wick)`,
             },
             waitReason: '',
           };
         }
-
-        // Method B: Strong Reclaim (wick >= minWickPctB & decisive reclaim)
-        if (wickPct >= spec.minWickPctB && bar.c >= swept.price && nearOb) {
+        if (wickPct >= spec.minWickPctB && bar.c >= swept.price && nearObStrict) {
           return {
             sweep: {
               sweptLevel: swept.price,
@@ -231,15 +331,14 @@ function detectLiquidityConfirmation(
               timestampMs: bar.t,
               sweepExtreme: bar.l,
               method: 'METHOD_B_RECLAIM',
-              detail: `Method B Strong Reclaim: Swept ${swept.price.toFixed(spec.decimals)}, wick ${(wickPct * 100).toFixed(1)}% >= ${spec.minWickPctB * 100}% with reclaim`,
+              tier: 'TIER_A_REVERSAL',
+              detail: `Method B Strong Reclaim @ ${swept.price.toFixed(spec.decimals)} (${(wickPct * 100).toFixed(0)}% wick)`,
             },
             waitReason: '',
           };
         }
-
-        // Method C: Sweep + Displacement (strong directional body closure)
         const bodySize = Math.abs(bar.c - bar.o);
-        if (bodySize >= range * 0.45 && bar.c > swept.price) {
+        if (bodySize >= range * 0.45 && bar.c > swept.price && nearObStrict) {
           return {
             sweep: {
               sweptLevel: swept.price,
@@ -247,7 +346,8 @@ function detectLiquidityConfirmation(
               timestampMs: bar.t,
               sweepExtreme: bar.l,
               method: 'METHOD_C_DISPLACEMENT',
-              detail: `Method C Sweep + Displacement: Swept ${swept.price.toFixed(spec.decimals)} with strong body expansion`,
+              tier: 'TIER_A_REVERSAL',
+              detail: `Method C Sweep + Displacement @ ${swept.price.toFixed(spec.decimals)}`,
             },
             waitReason: '',
           };
@@ -262,11 +362,11 @@ function detectLiquidityConfirmation(
       const upperWick = bar.h - Math.max(bar.o, bar.c);
       const wickPct = upperWick / range;
 
-      const nearOb = !ob || (bar.h >= ob.low * 0.996 && bar.c <= ob.high * 1.004);
+      const nearObStrict = !ob || (bar.h >= ob.low * 0.995 && bar.c <= ob.high * 1.005);
       const swept = highFractals.find((f) => bar.h > f.price);
 
       if (swept) {
-        if (wickPct >= spec.minWickPctA && bar.c < swept.price && nearOb) {
+        if (wickPct >= spec.minWickPctA && bar.c < swept.price) {
           return {
             sweep: {
               sweptLevel: swept.price,
@@ -274,13 +374,13 @@ function detectLiquidityConfirmation(
               timestampMs: bar.t,
               sweepExtreme: bar.h,
               method: 'METHOD_A_CLASSIC',
-              detail: `Method A Classic Sweep: Swept ${swept.price.toFixed(spec.decimals)}, wick ${(wickPct * 100).toFixed(1)}%`,
+              tier: nearObStrict ? 'TIER_A_REVERSAL' : 'TIER_B_CONTINUATION',
+              detail: `Method A Classic Sweep @ ${swept.price.toFixed(spec.decimals)} (${(wickPct * 100).toFixed(0)}% wick)`,
             },
             waitReason: '',
           };
         }
-
-        if (wickPct >= spec.minWickPctB && bar.c <= swept.price && nearOb) {
+        if (wickPct >= spec.minWickPctB && bar.c <= swept.price && nearObStrict) {
           return {
             sweep: {
               sweptLevel: swept.price,
@@ -288,14 +388,14 @@ function detectLiquidityConfirmation(
               timestampMs: bar.t,
               sweepExtreme: bar.h,
               method: 'METHOD_B_RECLAIM',
-              detail: `Method B Strong Reclaim: Swept ${swept.price.toFixed(spec.decimals)}, wick ${(wickPct * 100).toFixed(1)}% with reclaim`,
+              tier: 'TIER_A_REVERSAL',
+              detail: `Method B Strong Reclaim @ ${swept.price.toFixed(spec.decimals)} (${(wickPct * 100).toFixed(0)}% wick)`,
             },
             waitReason: '',
           };
         }
-
         const bodySize = Math.abs(bar.c - bar.o);
-        if (bodySize >= range * 0.45 && bar.c < swept.price) {
+        if (bodySize >= range * 0.45 && bar.c < swept.price && nearObStrict) {
           return {
             sweep: {
               sweptLevel: swept.price,
@@ -303,7 +403,8 @@ function detectLiquidityConfirmation(
               timestampMs: bar.t,
               sweepExtreme: bar.h,
               method: 'METHOD_C_DISPLACEMENT',
-              detail: `Method C Sweep + Displacement: Swept ${swept.price.toFixed(spec.decimals)} with displacement`,
+              tier: 'TIER_A_REVERSAL',
+              detail: `Method C Sweep + Displacement @ ${swept.price.toFixed(spec.decimals)}`,
             },
             waitReason: '',
           };
@@ -314,183 +415,497 @@ function detectLiquidityConfirmation(
 
   return {
     sweep: null,
-    waitReason: 'WAIT (Filter 3): Awaiting valid liquidity sweep with method A (35% wick), B (25% reclaim), or C (displacement)',
+    waitReason: `Awaiting M15 liquidity sweep (Method A ${(spec.minWickPctA * 100).toFixed(0)}% wick, Method B ${(spec.minWickPctB * 100).toFixed(0)}% reclaim, or Method C displacement)`,
   };
 }
 
-function detectM15BosAndFvg(
-  m15: OhlcBar[],
-  bias: SignalDirection,
-  currentPrice: number = 0,
-): {
+interface DetectedFvg {
+  top: number;
+  bottom: number;
+  midpoint: number;
+  direction: SignalDirection;
+  timeframe: EntryTimeframe;
+  timestampMs: number;
+  distance: number;
+}
+
+interface SingleTfConfirmation {
+  timeframe: EntryTimeframe;
   bosConfirmed: boolean;
-  fvg: { top: number; bottom: number; midpoint: number; direction: SignalDirection; timestampMs: number } | null;
-  waitReason: string;
-} {
-  if (m15.length < 24) {
-    return { bosConfirmed: false, fvg: null, waitReason: 'Insufficient M15 bars for BOS & FVG detection' };
+  displacementPassed: boolean;
+  bosIndex: number;
+  fvg: DetectedFvg | null;
+  rejectedWeakOrOverlappingFvg: boolean;
+  reason: string;
+}
+
+/**
+ * Evaluates closed candles on a single timeframe (M15 or M5) for:
+ * - Closed-candle directional BOS
+ * - ATR-normalized minimum BOS displacement
+ * - Clean unmitigated non-overlapping FVG after BOS exceeding spread/ATR floor
+ */
+function analyzeTimeframeBosAndFvg(params: {
+  bars: OhlcBar[];
+  timeframe: EntryTimeframe;
+  bias: SignalDirection;
+  atr: number;
+  h1Atr: number;
+  currentPrice: number;
+  spread: number;
+  pair: MetalPair;
+}): SingleTfConfirmation {
+  const { bars, timeframe, bias, atr, h1Atr, currentPrice, spread, pair } = params;
+  const spec = PAIR_SPECS[pair];
+
+  if (bars.length < 24 || atr <= 0) {
+    return {
+      timeframe,
+      bosConfirmed: false,
+      displacementPassed: false,
+      bosIndex: -1,
+      fvg: null,
+      rejectedWeakOrOverlappingFvg: false,
+      reason: `Insufficient closed ${timeframe} bars for BOS & FVG evaluation`,
+    };
   }
 
-  const recent = m15.slice(-28);
-  const priorSlice = recent.slice(0, -6);
-  const lastSlice = recent.slice(-10);
+  const minDispAtr = timeframe === 'M5' ? spec.minBosDisplacementAtrM5 : spec.minBosDisplacementAtrM15;
+  const minFvgAtr = timeframe === 'M5' ? spec.minFvgAtrRatioM5 : spec.minFvgAtrRatioM15;
+  const minGapSize = Math.max(spread * spec.fvgSpreadMultiplier, minFvgAtr * atr, spec.pipSize * 0.5);
+
+  const lookbackCount = timeframe === 'M5' ? 24 : 22;
+  const sliceStart = Math.max(0, bars.length - lookbackCount);
+  const recent = bars.slice(sliceStart);
+  const splitIdx = Math.max(6, recent.length - 8);
+  const priorSlice = recent.slice(0, splitIdx);
 
   const priorSwingHigh = Math.max(...priorSlice.map((b) => b.h));
   const priorSwingLow = Math.min(...priorSlice.map((b) => b.l));
 
-  const bosConfirmed =
-    bias === 'BUY'
-      ? lastSlice.some((b) => b.c > priorSwingHigh)
-      : lastSlice.some((b) => b.c < priorSwingLow);
+  let bosBarIdx = -1;
+  let displacementPassed = false;
 
-  const fvgs: { top: number; bottom: number; midpoint: number; direction: SignalDirection; timestampMs: number; distance: number }[] = [];
+  for (let i = sliceStart + splitIdx; i < bars.length; i++) {
+    const b = bars[i];
+    const broke = bias === 'BUY' ? b.c > priorSwingHigh : b.c < priorSwingLow;
+    if (!broke) continue;
 
-  for (let i = m15.length - 1; i >= Math.max(2, m15.length - 20); i--) {
-    const c0 = m15[i - 2];
-    const c2 = m15[i];
+    const alignedClose = bias === 'BUY' ? b.c > b.o : b.c < b.o;
+    const body = Math.abs(b.c - b.o);
+    const range = Math.max(1e-9, b.h - b.l);
+    const hasDisp = alignedClose && body >= minDispAtr * atr && body / range >= 0.42;
+
+    if (bosBarIdx === -1) {
+      bosBarIdx = i;
+    }
+    if (hasDisp) {
+      bosBarIdx = i;
+      displacementPassed = true;
+    }
+  }
+
+  const bosConfirmed = bosBarIdx !== -1;
+  if (!bosConfirmed || !displacementPassed) {
+    return {
+      timeframe,
+      bosConfirmed,
+      displacementPassed,
+      bosIndex: bosBarIdx,
+      fvg: null,
+      rejectedWeakOrOverlappingFvg: false,
+      reason: bosConfirmed
+        ? `${timeframe} break lacked ${minDispAtr}x ATR directional displacement candle`
+        : `Awaiting ${timeframe} closed-candle Break of Structure (${bias === 'BUY' ? `>${priorSwingHigh.toFixed(spec.decimals)}` : `<${priorSwingLow.toFixed(spec.decimals)}`})`,
+    };
+  }
+
+  // Search for clean, unmitigated, non-overlapping FVGs formed at or after BOS
+  const fvgSearchStart = Math.max(2, bosBarIdx - 1);
+  const validFvgs: DetectedFvg[] = [];
+  let rejectedWeakOrOverlappingFvg = false;
+
+  for (let i = bars.length - 1; i >= fvgSearchStart; i--) {
+    const c0 = bars[i - 2];
+    const c1 = bars[i - 1];
+    const c2 = bars[i];
+
+    // Enforce middle displacement candle alignment & strength
+    const c1Body = Math.abs(c1.c - c1.o);
+    const c1Aligned = bias === 'BUY' ? c1.c > c1.o : c1.c < c1.o;
+    if (!c1Aligned || c1Body < 0.4 * atr) {
+      continue;
+    }
+
     if (bias === 'BUY' && c0.h < c2.l) {
-      const midpoint = (c2.l + c0.h) / 2;
+      const top = c2.l;
+      const bottom = c0.h;
+      const gapSize = top - bottom;
+      if (gapSize < minGapSize) {
+        rejectedWeakOrOverlappingFvg = true;
+        continue;
+      }
+
+      // Reject mitigated / filled FVG (price subsequently closed below or broke through bottom boundary)
+      let invalidated = false;
+      for (let j = i + 1; j < bars.length; j++) {
+        if (bars[j].l <= bottom || bars[j].c < bottom) {
+          invalidated = true;
+          break;
+        }
+      }
+      if (invalidated) {
+        rejectedWeakOrOverlappingFvg = true;
+        continue;
+      }
+
+      const midpoint = (top + bottom) / 2;
       const distance = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
-      fvgs.push({
-        top: c2.l,
-        bottom: c0.h,
+      if (h1Atr > 0 && currentPrice > 0 && distance > 2.2 * h1Atr) {
+        continue;
+      }
+
+      validFvgs.push({
+        top,
+        bottom,
         midpoint,
         direction: 'BUY',
-        timestampMs: m15[i - 1].t,
+        timeframe,
+        timestampMs: c1.t,
         distance,
       });
     }
+
     if (bias === 'SELL' && c0.l > c2.h) {
-      const midpoint = (c0.l + c2.h) / 2;
+      const top = c0.l;
+      const bottom = c2.h;
+      const gapSize = top - bottom;
+      if (gapSize < minGapSize) {
+        rejectedWeakOrOverlappingFvg = true;
+        continue;
+      }
+
+      let invalidated = false;
+      for (let j = i + 1; j < bars.length; j++) {
+        if (bars[j].h >= top || bars[j].c > top) {
+          invalidated = true;
+          break;
+        }
+      }
+      if (invalidated) {
+        rejectedWeakOrOverlappingFvg = true;
+        continue;
+      }
+
+      const midpoint = (top + bottom) / 2;
       const distance = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
-      fvgs.push({
-        top: c0.l,
-        bottom: c2.h,
+      if (h1Atr > 0 && currentPrice > 0 && distance > 2.2 * h1Atr) {
+        continue;
+      }
+
+      validFvgs.push({
+        top,
+        bottom,
         midpoint,
         direction: 'SELL',
-        timestampMs: m15[i - 1].t,
+        timeframe,
+        timestampMs: c1.t,
         distance,
       });
     }
   }
 
-  let fvg: { top: number; bottom: number; midpoint: number; direction: SignalDirection; timestampMs: number } | null = null;
-  if (fvgs.length > 0) {
-    fvgs.sort((a, b) => a.distance - b.distance);
-    fvg = fvgs[0];
+  if (validFvgs.length === 0) {
+    return {
+      timeframe,
+      bosConfirmed: true,
+      displacementPassed: true,
+      bosIndex: bosBarIdx,
+      fvg: null,
+      rejectedWeakOrOverlappingFvg,
+      reason: rejectedWeakOrOverlappingFvg
+        ? `${timeframe} BOS confirmed; prior gap mitigated or below min spread/ATR floor`
+        : `${timeframe} BOS confirmed; awaiting clean unmitigated Fair Value Gap`,
+    };
   }
 
-  if (!bosConfirmed) {
-    return { bosConfirmed: false, fvg, waitReason: 'WAIT (Filter 4): M15 Break of Structure (BOS) not yet confirmed' };
-  }
-  if (!fvg) {
-    return { bosConfirmed: true, fvg: null, waitReason: 'WAIT (Filter 4): M15 BOS confirmed, awaiting Fair Value Gap (FVG) midpoint' };
-  }
+  validFvgs.sort((a, b) => a.distance - b.distance);
+  return {
+    timeframe,
+    bosConfirmed: true,
+    displacementPassed: true,
+    bosIndex: bosBarIdx,
+    fvg: validFvgs[0],
+    rejectedWeakOrOverlappingFvg,
+    reason: '',
+  };
+}
 
-  return { bosConfirmed: true, fvg, waitReason: '' };
+function isM15ContextAligned(closedM15: OhlcBar[], bias: SignalDirection): boolean {
+  if (closedM15.length < 22) return true;
+  const closes = closedM15.map((b) => b.c);
+  const ema20 = computeEma(closes, 20);
+  const lastClose = closes[closes.length - 1];
+  const prev5 = closedM15.slice(-6, -1);
+  const prevLow = Math.min(...prev5.map((b) => b.l));
+  const prevHigh = Math.max(...prev5.map((b) => b.h));
+
+  if (bias === 'BUY') {
+    const brokeDownBearishly = lastClose < prevLow && lastClose < (ema20 ?? lastClose);
+    return !brokeDownBearishly && (ema20 === null || lastClose >= ema20 * 0.9985);
+  }
+  const brokeUpBullishly = lastClose > prevHigh && lastClose > (ema20 ?? lastClose);
+  return !brokeUpBullishly && (ema20 === null || lastClose <= ema20 * 1.0015);
 }
 
 export function evaluateFiveFilterStrategy(params: {
   pair: MetalPair;
+  m5: OhlcBar[];
   m15: OhlcBar[];
   h1: OhlcBar[];
   h4: OhlcBar[];
   nowMs?: number;
+  currentSpread?: number;
   dailyRisk?: DailyRiskState;
   usdLock?: UsdLockState;
+  filter4Mode?: Filter4EvaluationMode;
+  excludeFormingBars?: boolean;
 }): PairEvaluation {
-  const { pair, m15, h1, h4, nowMs = Date.now(), dailyRisk, usdLock } = params;
-  const spec = PAIR_SPECS[pair];
+  const {
+    pair,
+    m5,
+    m15,
+    h1,
+    h4,
+    nowMs = Date.now(),
+    currentSpread,
+    dailyRisk,
+    usdLock,
+    filter4Mode = 'AUTO_DUAL',
+    excludeFormingBars = true,
+  } = params;
 
-  const h4Closes = h4.map((b) => b.c);
+  const spec = PAIR_SPECS[pair];
+  const spread = currentSpread ?? spec.spreadAllowance * 0.65;
+
+  const closedH4 = getClosedCandles(h4, 4 * 3600_000, nowMs, excludeFormingBars);
+  const closedH1 = getClosedCandles(h1, 3600_000, nowMs, excludeFormingBars);
+  const closedM15 = getClosedCandles(m15, 15 * 60_000, nowMs, excludeFormingBars);
+  const closedM5 = getClosedCandles(m5, 5 * 60_000, nowMs, excludeFormingBars);
+
+  const h4Closes = closedH4.map((b) => b.c);
+  const ema20 = computeEma(h4Closes, 20);
   const ema50 = computeEma(h4Closes, 50);
   const ema200 = computeEma(h4Closes, Math.min(200, Math.max(55, h4Closes.length)));
-  const lastH4Close = h4Closes[h4Closes.length - 1] ?? m15[m15.length - 1]?.c ?? 0;
-  const currentPrice = m15[m15.length - 1]?.c ?? h1[h1.length - 1]?.c ?? 0;
+  const lastH4Close = h4Closes[h4Closes.length - 1] ?? closedM15[closedM15.length - 1]?.c ?? 0;
+  const currentPrice =
+    m5[m5.length - 1]?.c ?? m15[m15.length - 1]?.c ?? h1[h1.length - 1]?.c ?? 0;
 
-  // Filter 1: H4 Trend Structure
+  // Filter 1: H4 Trend Structure (Strict EMA 50/200 -> Tier A; H4 EMA 20/50 transition -> Tier B)
   let bias: SignalDirection | 'NEUTRAL' = 'NEUTRAL';
+  let filter1Tier: SignalTier = 'TIER_A_REVERSAL';
   let filter1Reason = '';
   if (ema50 !== null && ema200 !== null && lastH4Close > 0) {
     if (lastH4Close > ema50 && lastH4Close > ema200) {
       bias = 'BUY';
+      filter1Tier = 'TIER_A_REVERSAL';
     } else if (lastH4Close < ema50 && lastH4Close < ema200) {
       bias = 'SELL';
+      filter1Tier = 'TIER_A_REVERSAL';
+    } else if (ema20 !== null && lastH4Close > ema20 && lastH4Close > ema50) {
+      bias = 'BUY';
+      filter1Tier = 'TIER_B_CONTINUATION';
+    } else if (ema20 !== null && lastH4Close < ema20 && lastH4Close < ema50) {
+      bias = 'SELL';
+      filter1Tier = 'TIER_B_CONTINUATION';
     } else {
-      filter1Reason = `H4 price (${lastH4Close.toFixed(spec.decimals)}) is between EMA50 (${ema50.toFixed(spec.decimals)}) and EMA200 (${ema200.toFixed(spec.decimals)})`;
+      filter1Reason = `H4 price (${lastH4Close.toFixed(spec.decimals)}) consolidating across EMA20/50/200`;
     }
   } else {
-    filter1Reason = 'Insufficient H4 candles for EMA 50/200 calculation';
+    filter1Reason = 'Insufficient closed H4 candles for EMA 50/200 calculation';
   }
 
   const filter1Passed = bias !== 'NEUTRAL';
-  const filter1Status = filter1Passed ? 'STRICT PASS' : 'WAIT';
   const filter1: FilterResult = {
     id: 1,
     name: 'H4 Trend Structure',
     passed: filter1Passed,
     bias,
-    summary: filter1Passed ? `${bias} Institutional Trend` : filter1Reason,
+    signalTier: filter1Tier,
+    summary: filter1Passed
+      ? `${bias} ${filter1Tier === 'TIER_A_REVERSAL' ? 'Macro Trend' : 'Continuation Trend'}`
+      : filter1Reason,
     detail: filter1Passed
-      ? `H4 Close aligned above/below EMA 50 & 200`
+      ? filter1Tier === 'TIER_A_REVERSAL'
+        ? 'H4 closed price aligned with EMA 50 & 200'
+        : 'H4 closed price aligned with EMA 20 & 50 transitional momentum'
       : `WAIT: ${filter1Reason}`,
   };
 
-  const h1Atr = computeAtr(h1, 14);
-  const m15Atr = computeAtr(m15, 14);
+  const h1Atr = computeAtr(closedH1, 14);
+  const m15Atr = computeAtr(closedM15, 14);
+  const m5Atr = computeAtr(closedM5, 14);
 
-  // Filter 2: Adaptive H1 Order Block
-  const obRes = bias !== 'NEUTRAL' ? detectFreshH1OrderBlock(h1, bias, h1Atr, true, currentPrice) : { ob: null, waitReason: 'H4 trend is neutral' };
+  // Filter 2: Adaptive H1 Order Block / H1 Institutional Imbalance
+  const obRes =
+    bias !== 'NEUTRAL'
+      ? detectFreshH1OrderBlock(closedH1, bias, h1Atr, pair, true, currentPrice)
+      : { ob: null, waitReason: 'H4 trend is neutral' };
   const ob = obRes.ob;
   const filter2Passed = Boolean(ob);
-  const filter2Status = ob ? (ob.mode === 'STRICT' ? 'STRICT PASS' : 'ADAPTIVE PASS') : 'WAIT';
 
   const filter2: FilterResult = {
     id: 2,
     name: 'H1 Order Block',
     passed: filter2Passed,
-    summary: ob ? `${ob.mode} OB (${ob.impulseRatio}x ATR)` : obRes.waitReason,
+    signalTier: ob?.tier,
+    summary: ob
+      ? `${ob.zoneKind === 'H1_FVG' ? 'H1 FVG ZONE' : `${ob.mode} OB`} (${ob.impulseRatio}x ATR)`
+      : obRes.waitReason,
     detail: ob
       ? `Zone ${ob.low.toFixed(spec.decimals)} – ${ob.high.toFixed(spec.decimals)} (${ob.touches} touch)`
       : `WAIT: ${obRes.waitReason}`,
   };
 
   // Filter 3: Adaptive Liquidity Confirmation (Methods A, B, C)
-  const sweepRes = bias !== 'NEUTRAL' ? detectLiquidityConfirmation(m15, h1, bias, ob, pair) : { sweep: null, waitReason: 'H4 trend is neutral' };
+  const sweepRes =
+    bias !== 'NEUTRAL'
+      ? detectLiquidityConfirmation(closedM15, closedH1, bias, ob, pair)
+      : { sweep: null, waitReason: 'H4 trend is neutral' };
   const sweep = sweepRes.sweep;
   const filter3Passed = Boolean(sweep);
-  const filter3Status = sweep ? 'ADAPTIVE PASS' : 'WAIT';
 
   const filter3: FilterResult = {
     id: 3,
     name: 'Liquidity Sweep & Wick',
     passed: filter3Passed,
+    signalTier: sweep?.tier,
     summary: sweep ? sweep.detail : sweepRes.waitReason,
-    detail: sweep ? `Confirmed via ${sweep.method}` : `WAIT: ${sweepRes.waitReason}`,
+    detail: sweep
+      ? `Confirmed via ${sweep.method}${sweep.tier === 'TIER_B_CONTINUATION' ? ' (Continuation)' : ''}`
+      : `WAIT: ${sweepRes.waitReason}`,
   };
 
-  // Filter 4: M15 BOS + FVG
-  const m15Check = bias !== 'NEUTRAL' ? detectM15BosAndFvg(m15, bias, currentPrice) : { bosConfirmed: false, fvg: null, waitReason: 'H4 trend is neutral' };
-  const filter4Passed = Boolean(m15Check.bosConfirmed && m15Check.fvg);
-  const filter4Status = filter4Passed ? 'STRICT PASS' : m15Check.bosConfirmed ? 'ADAPTIVE PASS' : 'WAIT';
+  // Filter 4: Dual-Timeframe M15 + M5 Adaptive BOS & FVG Entry Confirmation
+  let filter4Classification: Filter4Classification = 'WAITING FOR M5 BOS';
+  let entryTimeframe: EntryTimeframe | null = null;
+  let activeFvg: DetectedFvg | null = null;
+  let filter4Passed = false;
+  let filter4Summary = '';
+  let filter4Detail = '';
 
-  const filter4: FilterResult = {
-    id: 4,
-    name: 'M15 BOS + FVG Entry',
-    passed: filter4Passed,
-    summary: filter4Passed
-      ? `FVG Mid @ ${m15Check.fvg!.midpoint.toFixed(spec.decimals)}`
-      : m15Check.waitReason,
-    detail: filter4Passed
-      ? `BOS confirmed + Fair Value Gap active`
-      : `WAIT: ${m15Check.waitReason}`,
-  };
+  if (bias === 'NEUTRAL' || !ob || !sweep) {
+    filter4Classification = 'WAITING FOR M5 BOS';
+    const blockingGate = bias === 'NEUTRAL' ? 'H4 trend' : !ob ? 'H1 Order Block' : 'Filter 3 liquidity sweep';
+    filter4Summary = `Waiting for upstream gate (${blockingGate})`;
+    filter4Detail = `M5/M15 BOS + FVG scan active once ${blockingGate} confirms.`;
+  } else if (spread > spec.spreadAllowance * 1.5) {
+    filter4Classification = 'INVALID SETUP';
+    filter4Summary = `Spread too wide (${spread.toFixed(spec.decimals)} > ${spec.spreadAllowance.toFixed(spec.decimals)})`;
+    filter4Detail = 'INVALID SETUP: Live Bid/Ask spread exceeds institutional threshold.';
+  } else {
+    const m15Res = analyzeTimeframeBosAndFvg({
+      bars: closedM15,
+      timeframe: 'M15',
+      bias,
+      atr: m15Atr,
+      h1Atr,
+      currentPrice,
+      spread,
+      pair,
+    });
+    const m5Res = analyzeTimeframeBosAndFvg({
+      bars: closedM5,
+      timeframe: 'M5',
+      bias,
+      atr: m5Atr,
+      h1Atr,
+      currentPrice,
+      spread,
+      pair,
+    });
 
-  // Filter 5: Session, News & Risk Management
+    const m15ContextOk = isM15ContextAligned(closedM15, bias);
+
+    if (filter4Mode === 'MODE_A_M15_ONLY') {
+      if (m15Res.bosConfirmed && m15Res.displacementPassed && m15Res.fvg) {
+        filter4Passed = true;
+        entryTimeframe = 'M15';
+        activeFvg = m15Res.fvg;
+        filter4Classification = 'M15 CONFIRMED';
+      } else if (m15Res.bosConfirmed && m15Res.displacementPassed) {
+        filter4Classification = 'WAITING FOR FVG';
+        filter4Summary = m15Res.reason;
+        filter4Detail = `WAITING FOR FVG: ${m15Res.reason}`;
+      } else {
+        filter4Classification = 'WAITING FOR M5 BOS';
+        filter4Summary = m15Res.reason;
+        filter4Detail = `WAIT (Mode A): ${m15Res.reason}`;
+      }
+    } else if (filter4Mode === 'MODE_C_M15_WITH_M5_REFINEMENT') {
+      // M15 must confirm BOS/context, then M5 refines entry via M5 BOS + clean M5 FVG midpoint
+      if (m15Res.bosConfirmed && m15Res.displacementPassed) {
+        if (m5Res.bosConfirmed && m5Res.displacementPassed && m5Res.fvg) {
+          filter4Passed = true;
+          entryTimeframe = 'M5';
+          activeFvg = m5Res.fvg;
+          filter4Classification = 'M5 CONFIRMED';
+        } else if (m15Res.fvg && m5Res.bosConfirmed && !m5Res.fvg) {
+          filter4Classification = 'WAITING FOR FVG';
+          filter4Summary = m5Res.reason;
+          filter4Detail = `WAITING FOR FVG: M15 BOS confirmed; awaiting M5 refinement FVG.`;
+        } else if (m15Res.fvg) {
+          filter4Passed = true;
+          entryTimeframe = 'M15';
+          activeFvg = m15Res.fvg;
+          filter4Classification = 'M15 CONFIRMED';
+        } else {
+          filter4Classification = 'WAITING FOR FVG';
+          filter4Summary = m5Res.reason;
+          filter4Detail = `WAITING FOR FVG: ${m5Res.reason}`;
+        }
+      } else {
+        filter4Classification = 'WAITING FOR M5 BOS';
+        filter4Summary = m15Res.reason;
+        filter4Detail = `WAIT (M15 Context): ${m15Res.reason}`;
+      }
+    } else {
+      // AUTO_DUAL (live engine) & MODE_B_M5_WITH_M15_CONTEXT
+      if (m15Res.bosConfirmed && m15Res.displacementPassed && m15Res.fvg) {
+        filter4Passed = true;
+        entryTimeframe = 'M15';
+        activeFvg = m15Res.fvg;
+        filter4Classification = 'M15 CONFIRMED';
+      } else if (m5Res.bosConfirmed && m5Res.displacementPassed && m5Res.fvg && m15ContextOk) {
+        filter4Passed = true;
+        entryTimeframe = 'M5';
+        activeFvg = m5Res.fvg;
+        filter4Classification = 'M5 CONFIRMED';
+      } else if (m5Res.bosConfirmed && m5Res.displacementPassed && m5Res.fvg && !m15ContextOk) {
+        filter4Classification = 'INVALID SETUP';
+        filter4Summary = 'M5 BOS + FVG blocked: M15 counter-trend structure conflict';
+        filter4Detail = 'INVALID SETUP: M15 directional context opposes M5 entry.';
+      } else if (
+        (m15Res.bosConfirmed && m15Res.displacementPassed) ||
+        (m5Res.bosConfirmed && m5Res.displacementPassed)
+      ) {
+        filter4Classification = 'WAITING FOR FVG';
+        const srcReason = m5Res.bosConfirmed ? m5Res.reason : m15Res.reason;
+        filter4Summary = srcReason;
+        filter4Detail = `WAITING FOR FVG: ${srcReason}`;
+      } else {
+        filter4Classification = 'WAITING FOR M5 BOS';
+        filter4Summary = m5Res.reason;
+        filter4Detail = `WAITING FOR M5 BOS: ${m5Res.reason}`;
+      }
+    }
+  }
+
+  // Filter 5: Session, News & Risk Management (USD Correlation is non-blocking Split-Risk Advisory)
   const marketHours = getMarketHoursState(nowMs);
   const newsGuard = evaluateNewsGuard(nowMs);
   const usdBias = bias === 'NEUTRAL' ? null : getUsdBias(bias);
-  const lockActive = Boolean(usdBias && usdLock?.[usdBias]?.locked && usdLock[usdBias].pair !== pair);
+  const correlatedExposure = Boolean(usdBias && usdLock?.[usdBias]?.locked && usdLock[usdBias].pair !== pair);
   const capReached = Boolean(dailyRisk && (dailyRisk.halted || dailyRisk.signalsToday >= dailyRisk.maxSignalsPerDay));
 
   let blockedReason: string | null = null;
@@ -498,63 +913,125 @@ export function evaluateFiveFilterStrategy(params: {
   else if (newsGuard.inBlackout) blockedReason = `USD News Blackout: ${newsGuard.activeEvent?.title}`;
   else if (newsGuard.cancelPendingWindow) blockedReason = 'Pre-News 15m Guard Active';
   else if (capReached) {
-    blockedReason = dailyRisk?.halted ? 'Daily Halt: 2 SL hits reached' : 'Daily Cap: Max 2 signals/day reached';
-  } else if (lockActive && usdBias) {
-    blockedReason = `USD Correlation Lock (${usdBias} active on ${usdLock![usdBias].pair})`;
+    blockedReason = dailyRisk?.halted
+      ? 'Daily Halt: 2 SL hits reached'
+      : `Daily Cap: Max ${dailyRisk?.maxSignalsPerDay ?? 4} signals/day reached`;
   }
 
   const filter5Passed = !blockedReason;
-  const filter5Status = filter5Passed ? 'STRICT PASS' : 'FAIL';
-
   const filter5: FilterResult = {
     id: 5,
     name: 'Session, News & Risk Gate',
     passed: filter5Passed,
-    summary: blockedReason ? `FAIL: ${blockedReason}` : `${marketHours.session.replace(/_/g, ' ')} Clear`,
-    detail: blockedReason || `${marketHours.gmtTimeFormatted} · News Clear · Daily Caps & USD Lock OK`,
+    summary: blockedReason
+      ? `FAIL: ${blockedReason}`
+      : correlatedExposure
+        ? `${marketHours.session.replace(/_/g, ' ')} · Split-Risk`
+        : `${marketHours.session.replace(/_/g, ' ')} Clear`,
+    detail:
+      blockedReason ||
+      (correlatedExposure && usdBias
+        ? `Split-Risk Advisory: ${usdBias} active on ${usdLock![usdBias].pair} (0.5% recommended if single account)`
+        : `${marketHours.gmtTimeFormatted} · News Clear · Daily Caps OK`),
   };
 
-  const filters = [filter1, filter2, filter3, filter4, filter5];
-  const allPassed = filters.every((f) => f.passed);
-
   let proposedSetup: PairEvaluation['proposedSetup'] = null;
-  if (bias !== 'NEUTRAL' && ob && m15Check.fvg) {
-    let entryRaw = m15Check.fvg.midpoint;
+  if (bias !== 'NEUTRAL' && ob && activeFvg && entryTimeframe) {
+    let entryRaw = activeFvg.midpoint;
+    // Anchor entry cleanly if current price is already favorable relative to midpoint
     if (bias === 'BUY' && entryRaw > currentPrice) {
       entryRaw = currentPrice;
     } else if (bias === 'SELL' && entryRaw < currentPrice) {
       entryRaw = currentPrice;
     }
     const entryPrice = roundPrice(pair, entryRaw);
-    const slBuffer = roundPrice(pair, Math.max(0.5 * m15Atr, spec.minStopBuffer));
-    const anchor =
-      bias === 'BUY'
-        ? Math.min(ob.low, sweep?.sweepExtreme ?? ob.low)
-        : Math.max(ob.high, sweep?.sweepExtreme ?? ob.high);
+    const activeTfAtr = entryTimeframe === 'M5' && m5Atr > 0 ? Math.max(m5Atr, m15Atr * 0.6) : m15Atr;
+    const slBuffer = roundPrice(pair, Math.max(0.5 * activeTfAtr, spec.minStopBuffer));
+
+    // Use H1 OB extreme when within reasonable institutional range (<= 2.5x H1 ATR of entry);
+    // otherwise anchor to the structural liquidity sweep extreme / active FVG boundary so SL stays tight.
+    const sweepExt = sweep?.sweepExtreme;
+    const obExt = bias === 'BUY' ? ob.low : ob.high;
+    const obWithinRange = h1Atr <= 0 || Math.abs(entryPrice - obExt) <= 2.5 * h1Atr;
+    const structuralFvgBound = bias === 'BUY' ? activeFvg.bottom : activeFvg.top;
+
+    let anchor: number;
+    if (sweepExt !== undefined && Number.isFinite(sweepExt)) {
+      const sweepValidSide = bias === 'BUY' ? sweepExt < entryPrice : sweepExt > entryPrice;
+      if (obWithinRange) {
+        anchor = bias === 'BUY' ? Math.min(obExt, sweepExt) : Math.max(obExt, sweepExt);
+      } else if (sweepValidSide) {
+        anchor = bias === 'BUY' ? Math.min(sweepExt, structuralFvgBound) : Math.max(sweepExt, structuralFvgBound);
+      } else {
+        anchor = structuralFvgBound;
+      }
+    } else {
+      anchor = obWithinRange ? obExt : structuralFvgBound;
+    }
 
     const stopLoss = roundPrice(pair, bias === 'BUY' ? anchor - slBuffer : anchor + slBuffer);
     const riskDistance = roundPrice(pair, Math.abs(entryPrice - stopLoss));
 
-    if (riskDistance > spec.pipSize) {
+    const validDirectionAlignment = bias === 'BUY' ? entryPrice > stopLoss : entryPrice < stopLoss;
+    const reasonableSlSize = h1Atr <= 0 || riskDistance <= Math.max(4.5 * h1Atr, spec.minStopBuffer * 5);
+
+    if (validDirectionAlignment && reasonableSlSize && riskDistance > spec.pipSize) {
       const tp1 = roundPrice(pair, bias === 'BUY' ? entryPrice + 1.5 * riskDistance : entryPrice - 1.5 * riskDistance);
       const tp2 = roundPrice(pair, bias === 'BUY' ? entryPrice + 3.0 * riskDistance : entryPrice - 3.0 * riskDistance);
       proposedSetup = {
         direction: bias,
+        timeframe: entryTimeframe,
         entryPrice,
         stopLoss,
         tp1,
         tp2,
         riskDistance,
         slBuffer,
+        fvgTimestampMs: activeFvg.timestampMs,
       };
+    } else {
+      filter4Passed = false;
+      filter4Classification = 'INVALID SETUP';
+      entryTimeframe = null;
+      filter4Summary = 'Risk / SL alignment failed institutional bounds';
+      filter4Detail = 'INVALID SETUP: FVG midpoint invalid relative to Stop-Loss anchor.';
     }
   }
+
+  if (filter4Passed && activeFvg && entryTimeframe) {
+    filter4Summary = `${filter4Classification} · FVG Mid @ ${activeFvg.midpoint.toFixed(spec.decimals)}`;
+    filter4Detail = `${entryTimeframe} closed-candle BOS + ATR displacement + clean FVG midpoint (${spread.toFixed(spec.decimals)} spread OK)`;
+  }
+
+  const signalTier: SignalTier =
+    filter1Tier === 'TIER_A_REVERSAL' &&
+    ob?.tier === 'TIER_A_REVERSAL' &&
+    sweep?.tier === 'TIER_A_REVERSAL'
+      ? 'TIER_A_REVERSAL'
+      : 'TIER_B_CONTINUATION';
+
+  const filter4: FilterResult = {
+    id: 4,
+    name: 'BOS + FVG Entry (M15 / M5)',
+    passed: filter4Passed,
+    summary: filter4Summary,
+    detail: filter4Detail,
+    classification: filter4Classification,
+    entryTimeframe,
+    signalTier,
+  };
+
+  const filters = [filter1, filter2, filter3, filter4, filter5];
+  const allPassed = filters.every((f) => f.passed) && Boolean(proposedSetup);
 
   const annotations: ChartAnnotations = {
     ema50H4: ema50 ? roundPrice(pair, ema50) : null,
     ema200H4: ema200 ? roundPrice(pair, ema200) : null,
     h1Atr: roundPrice(pair, h1Atr),
     m15Atr: roundPrice(pair, m15Atr),
+    m5Atr: roundPrice(pair, m5Atr),
+    entryTimeframe,
+    filter4Classification,
     orderBlock: ob
       ? {
           high: roundPrice(pair, ob.high),
@@ -572,13 +1049,14 @@ export function evaluateFiveFilterStrategy(params: {
           timestampMs: sweep.timestampMs,
         }
       : null,
-    fvg: m15Check.fvg
+    fvg: activeFvg
       ? {
-          top: roundPrice(pair, m15Check.fvg.top),
-          bottom: roundPrice(pair, m15Check.fvg.bottom),
-          midpoint: roundPrice(pair, m15Check.fvg.midpoint),
-          direction: m15Check.fvg.direction,
-          timestampMs: m15Check.fvg.timestampMs,
+          top: roundPrice(pair, activeFvg.top),
+          bottom: roundPrice(pair, activeFvg.bottom),
+          midpoint: roundPrice(pair, activeFvg.midpoint),
+          direction: activeFvg.direction,
+          timeframe: activeFvg.timeframe,
+          timestampMs: activeFvg.timestampMs,
         }
       : null,
   };
@@ -589,6 +1067,9 @@ export function evaluateFiveFilterStrategy(params: {
     allPassed,
     bias,
     usdBias,
+    filter4Classification,
+    entryTimeframe,
+    signalTier,
     annotations,
     proposedSetup,
     blockedReason,

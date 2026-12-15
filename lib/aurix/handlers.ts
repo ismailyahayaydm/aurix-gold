@@ -245,7 +245,7 @@ export async function handleBacktestHydrate(req: ApiRequest, res: ApiResponse): 
       sendJson(res, 400, { error: 'Invalid feedId or metal pair' });
       return;
     }
-    if (interval !== '4h' && interval !== '1h' && interval !== '15min') {
+    if (interval !== '4h' && interval !== '1h' && interval !== '15min' && interval !== '5min') {
       sendJson(res, 400, { error: 'Invalid interval' });
       return;
     }
@@ -296,8 +296,15 @@ export async function handleBacktestRun(req: ApiRequest, res: ApiResponse): Prom
   try {
     res.setHeader('Cache-Control', 'no-store');
     const body = await parseBody(req);
-    const mode = (body.strategyMode as 'STRATEGY_A' | 'STRATEGY_B' | 'STRATEGY_C') || 'STRATEGY_B';
-    const result = await runWalkForwardBacktest(mode);
+    const rawMode = String(body.strategyMode || 'MODE_B_M5_WITH_M15_CONTEXT');
+    const mode =
+      rawMode === 'MODE_A_M15_ONLY' ||
+      rawMode === 'MODE_B_M5_WITH_M15_CONTEXT' ||
+      rawMode === 'MODE_C_M15_WITH_M5_REFINEMENT'
+        ? rawMode
+        : 'MODE_B_M5_WITH_M15_CONTEXT';
+    const compareAll = body.compareAll !== false;
+    const result = await runWalkForwardBacktest(mode, compareAll);
     sendJson(res, 200, result);
   } catch {
     sendJson(res, 500, { error: 'Walk-forward backtest execution failed' });

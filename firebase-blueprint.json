@@ -129,7 +129,7 @@
         },
         "timeframe": {
           "type": "string",
-          "enum": ["M15", "H1", "H4"]
+          "enum": ["M5", "M15", "H1", "H4"]
         },
         "createdAt": {
           "type": "string",
@@ -176,9 +176,11 @@
             "XAU_USD_4h",
             "XAU_USD_1h",
             "XAU_USD_15min",
+            "XAU_USD_5min",
             "XAG_USD_4h",
             "XAG_USD_1h",
-            "XAG_USD_15min"
+            "XAG_USD_15min",
+            "XAG_USD_5min"
           ]
         },
         "pair": {
@@ -187,7 +189,7 @@
         },
         "interval": {
           "type": "string",
-          "enum": ["4h", "1h", "15min"]
+          "enum": ["4h", "1h", "15min", "5min"]
         },
         "source": {
           "type": "string",
