@@ -27,7 +27,7 @@ export function computeDailyRisk(signals: TradingSignal[], nowMs: number = Date.
   return {
     utcDate: today,
     signalsToday: todaysSignals.length,
-    maxSignalsPerDay: 4,
+    maxSignalsPerDay: null,
     slHitsToday,
     maxSlHitsPerDay: 2,
     halted: slHitsToday >= 2,
@@ -285,9 +285,12 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
     });
     evaluations[pair] = evaluation;
 
-    // Duplicate signal prevention: open pair trade OR identical FVG setup already logged recently
+    // Duplicate signal prevention & 90m post-SL whipsaw cooldown per pair (no daily cap)
     const alreadyOpenOnPair = signals.some(
       (s) => s.pair === pair && (s.status === 'PENDING' || s.status === 'ACTIVE' || s.status === 'TP1_HIT'),
+    );
+    const recentSlCooldown = signals.some(
+      (s) => s.pair === pair && s.status === 'SL_HIT' && s.closedAt !== null && nowMs - s.closedAt < 90 * 60_000,
     );
     const duplicateFvg =
       evaluation.proposedSetup !== null &&
@@ -299,7 +302,7 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
           s.timeframe === evaluation.proposedSetup!.timeframe,
       );
 
-    if (evaluation.allPassed && evaluation.proposedSetup && !alreadyOpenOnPair && !duplicateFvg) {
+    if (evaluation.allPassed && evaluation.proposedSetup && !alreadyOpenOnPair && !recentSlCooldown && !duplicateFvg) {
       const setup = evaluation.proposedSetup;
       const usdBias = getUsdBias(setup.direction);
       const sessionClose = new Date(nowMs);

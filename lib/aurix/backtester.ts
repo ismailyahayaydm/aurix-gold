@@ -174,6 +174,7 @@ function simulateSingleMode(
   const openTrades: SimOpenTrade[] = [];
   const closedTrades: BacktestTrade[] = [];
   const dailyCounts = new Map<string, { signals: number; slHits: number }>();
+  const lastSlByPair = new Map<MetalPair, number>();
   const usedFvgKeys = new Set<string>();
 
   const filterRejections = {
@@ -301,6 +302,7 @@ function simulateSingleMode(
             pips: pointsToPips(tr.pair, pts),
           });
           getDaily(ts).rec.slHits += 1;
+          lastSlByPair.set(tr.pair, ts);
           openTrades.splice(t, 1);
           continue;
         }
@@ -380,7 +382,7 @@ function simulateSingleMode(
     }
 
     const { key: dayKey, rec: dayRec } = getDaily(ts);
-    if (dayRec.signals >= 4 || dayRec.slHits >= 2) {
+    if (dayRec.slHits >= 2) {
       filterRejections.filter5SessionNewsCap += 1;
       continue;
     }
@@ -388,7 +390,7 @@ function simulateSingleMode(
     const dailyRisk: DailyRiskState = {
       utcDate: dayKey,
       signalsToday: dayRec.signals,
-      maxSignalsPerDay: 4,
+      maxSignalsPerDay: null,
       slHitsToday: dayRec.slHits,
       maxSlHitsPerDay: 2,
       halted: dayRec.slHits >= 2,
@@ -404,6 +406,8 @@ function simulateSingleMode(
     for (const pair of METAL_PAIRS) {
       if (!barMap[pair].has(ts)) continue;
       if (openTrades.some((o) => o.pair === pair)) continue;
+      const lastSlTs = lastSlByPair.get(pair) ?? 0;
+      if (ts - lastSlTs < 90 * 60_000) continue;
 
       const spec = PAIR_SPECS[pair];
       const usdLock: UsdLockState = {
@@ -485,7 +489,6 @@ function simulateSingleMode(
         });
         dayRec.signals += 1;
         dailyRisk.signalsToday = dayRec.signals;
-        if (dayRec.signals >= 4) break;
       }
     }
   }

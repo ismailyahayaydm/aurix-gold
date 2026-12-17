@@ -253,7 +253,7 @@ export interface TrackRecordStats {
 export interface DailyRiskState {
   utcDate: string;
   signalsToday: number;
-  maxSignalsPerDay: number;
+  maxSignalsPerDay: number | null;
   slHitsToday: number;
   maxSlHitsPerDay: number;
   halted: boolean;

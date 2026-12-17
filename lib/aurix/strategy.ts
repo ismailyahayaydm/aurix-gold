@@ -66,7 +66,33 @@ export interface DetectedOb {
   index: number;
   mode: 'STRICT' | 'ADAPTIVE';
   tier: SignalTier;
-  zoneKind: 'OB' | 'H1_FVG';
+  zoneKind: 'OB' | 'H1_FVG' | 'M15_OB';
+}
+
+function countZoneVisits(
+  bars: OhlcBar[],
+  startIdx: number,
+  low: number,
+  high: number,
+  direction: SignalDirection,
+): { invalidated: boolean; visits: number } {
+  let visits = 0;
+  let prevInside = false;
+  for (let j = startIdx; j < bars.length; j++) {
+    const bar = bars[j];
+    if (direction === 'BUY' && bar.c < low) {
+      return { invalidated: true, visits };
+    }
+    if (direction === 'SELL' && bar.c > high) {
+      return { invalidated: true, visits };
+    }
+    const inside = bar.l <= high && bar.h >= low;
+    if (inside && !prevInside) {
+      visits++;
+    }
+    prevInside = inside;
+  }
+  return { invalidated: false, visits };
 }
 
 function detectFreshH1OrderBlock(
@@ -104,28 +130,18 @@ function detectFreshH1OrderBlock(
       if (bias === 'BUY' && impulse.c > impulse.o && obCandle.c <= obCandle.o) {
         const obLow = obCandle.l;
         const obHigh = obCandle.h;
-        let touches = 0;
-        let invalidated = false;
-        for (let j = i + 1; j < h1.length; j++) {
-          if (h1[j].c < obLow) {
-            invalidated = true;
-            break;
-          }
-          if (h1[j].l <= obHigh && h1[j].h >= obLow) {
-            touches++;
-          }
-        }
-        if (!invalidated && touches <= 2) {
+        const { invalidated, visits } = countZoneVisits(h1, i + 1, obLow, obHigh, 'BUY');
+        if (!invalidated && visits <= 2) {
           const midpoint = (obHigh + obLow) / 2;
           const dist = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
           const barsAgo = h1.length - 1 - i;
-          const score = impulseRatio * 5 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.06 + (isWithin36 ? 2 : 0);
+          const score = impulseRatio * 5 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.05 + (isWithin36 ? 2 : 0);
           candidates.push({
             ob: {
               high: obHigh,
               low: obLow,
               direction: 'BUY',
-              touches,
+              touches: visits,
               impulseRatio: Number(impulseRatio.toFixed(2)),
               timestampMs: obCandle.t,
               index: i - 1,
@@ -141,28 +157,18 @@ function detectFreshH1OrderBlock(
       if (bias === 'SELL' && impulse.c < impulse.o && obCandle.c >= obCandle.o) {
         const obLow = obCandle.l;
         const obHigh = obCandle.h;
-        let touches = 0;
-        let invalidated = false;
-        for (let j = i + 1; j < h1.length; j++) {
-          if (h1[j].c > obHigh) {
-            invalidated = true;
-            break;
-          }
-          if (h1[j].h >= obLow && h1[j].l <= obHigh) {
-            touches++;
-          }
-        }
-        if (!invalidated && touches <= 2) {
+        const { invalidated, visits } = countZoneVisits(h1, i + 1, obLow, obHigh, 'SELL');
+        if (!invalidated && visits <= 2) {
           const midpoint = (obHigh + obLow) / 2;
           const dist = currentPrice > 0 ? Math.abs(midpoint - currentPrice) : 0;
           const barsAgo = h1.length - 1 - i;
-          const score = impulseRatio * 5 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.06 + (isWithin36 ? 2 : 0);
+          const score = impulseRatio * 5 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.05 + (isWithin36 ? 2 : 0);
           candidates.push({
             ob: {
               high: obHigh,
               low: obLow,
               direction: 'SELL',
-              touches,
+              touches: visits,
               impulseRatio: Number(impulseRatio.toFixed(2)),
               timestampMs: obCandle.t,
               index: i - 1,
@@ -182,26 +188,18 @@ function detectFreshH1OrderBlock(
     const c2 = h1[i];
     if (c0 && c1 && c2) {
       if (bias === 'BUY' && c0.h < c2.l && c1.c > c1.o && c2.l - c0.h >= 0.28 * h1Atr) {
-        let invalidated = false;
-        let touches = 0;
-        for (let j = i + 1; j < h1.length; j++) {
-          if (h1[j].c < c0.h) {
-            invalidated = true;
-            break;
-          }
-          if (h1[j].l <= c2.l && h1[j].h >= c0.h) touches++;
-        }
-        if (!invalidated && touches <= 2) {
+        const { invalidated, visits } = countZoneVisits(h1, i + 1, c0.h, c2.l, 'BUY');
+        if (!invalidated && visits <= 2) {
           const mid = (c2.l + c0.h) / 2;
           const dist = currentPrice > 0 ? Math.abs(mid - currentPrice) : 0;
           const barsAgo = h1.length - 1 - i;
-          const score = 2.6 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.06;
+          const score = 2.6 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.05;
           candidates.push({
             ob: {
               high: c2.l,
               low: c0.h,
               direction: 'BUY',
-              touches,
+              touches: visits,
               impulseRatio: Number((Math.abs(c1.c - c1.o) / h1Atr).toFixed(2)),
               timestampMs: c1.t,
               index: i - 1,
@@ -215,26 +213,18 @@ function detectFreshH1OrderBlock(
       }
 
       if (bias === 'SELL' && c0.l > c2.h && c1.c < c1.o && c0.l - c2.h >= 0.28 * h1Atr) {
-        let invalidated = false;
-        let touches = 0;
-        for (let j = i + 1; j < h1.length; j++) {
-          if (h1[j].c > c0.l) {
-            invalidated = true;
-            break;
-          }
-          if (h1[j].h >= c2.h && h1[j].l <= c0.l) touches++;
-        }
-        if (!invalidated && touches <= 2) {
+        const { invalidated, visits } = countZoneVisits(h1, i + 1, c2.h, c0.l, 'SELL');
+        if (!invalidated && visits <= 2) {
           const mid = (c0.l + c2.h) / 2;
           const dist = currentPrice > 0 ? Math.abs(mid - currentPrice) : 0;
           const barsAgo = h1.length - 1 - i;
-          const score = 2.6 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.06;
+          const score = 2.6 - (dist / (h1Atr || 1)) * 2 - barsAgo * 0.05;
           candidates.push({
             ob: {
               high: c0.l,
               low: c2.h,
               direction: 'SELL',
-              touches,
+              touches: visits,
               impulseRatio: Number((Math.abs(c1.c - c1.o) / h1Atr).toFixed(2)),
               timestampMs: c1.t,
               index: i - 1,
@@ -275,6 +265,7 @@ function detectLiquidityConfirmation(
   h1: OhlcBar[],
   bias: SignalDirection,
   ob: DetectedOb | null,
+  _h1Atr: number,
   pair: MetalPair,
 ): { sweep: SweepConfirmationResult | null; waitReason: string } {
   const source = m15.length >= 25 ? m15 : h1;
@@ -296,7 +287,7 @@ function detectLiquidityConfirmation(
     }
   }
 
-  const recentBars = source.slice(-20);
+  const recentBars = source.slice(-24);
   if (bias === 'BUY') {
     const lowFractals = fractals.filter((f) => f.kind === 'LOW');
     for (let r = recentBars.length - 1; r >= 0; r--) {
@@ -348,6 +339,27 @@ function detectLiquidityConfirmation(
               method: 'METHOD_C_DISPLACEMENT',
               tier: 'TIER_A_REVERSAL',
               detail: `Method C Sweep + Displacement @ ${swept.price.toFixed(spec.decimals)}`,
+            },
+            waitReason: '',
+          };
+        }
+      }
+
+      // 2-bar institutional sweep & reclaim right inside the H1 Order Block zone
+      if (r >= 1 && nearObStrict) {
+        const prevBar = recentBars[r - 1];
+        const bodySize = Math.abs(bar.c - bar.o);
+        const sweptPrev = lowFractals.find((f) => prevBar.l < f.price && prevBar.t > source[f.idx].t);
+        if (sweptPrev && bar.c > sweptPrev.price && bar.c > bar.o && bodySize >= range * 0.48) {
+          return {
+            sweep: {
+              sweptLevel: sweptPrev.price,
+              direction: 'BUY',
+              timestampMs: bar.t,
+              sweepExtreme: Math.min(prevBar.l, bar.l),
+              method: 'METHOD_B_RECLAIM',
+              tier: 'TIER_A_REVERSAL',
+              detail: `2-Bar OB Sweep & Reclaim @ ${sweptPrev.price.toFixed(spec.decimals)}`,
             },
             waitReason: '',
           };
@@ -405,6 +417,26 @@ function detectLiquidityConfirmation(
               method: 'METHOD_C_DISPLACEMENT',
               tier: 'TIER_A_REVERSAL',
               detail: `Method C Sweep + Displacement @ ${swept.price.toFixed(spec.decimals)}`,
+            },
+            waitReason: '',
+          };
+        }
+      }
+
+      if (r >= 1 && nearObStrict) {
+        const prevBar = recentBars[r - 1];
+        const bodySize = Math.abs(bar.c - bar.o);
+        const sweptPrev = highFractals.find((f) => prevBar.h > f.price && prevBar.t > source[f.idx].t);
+        if (sweptPrev && bar.c < sweptPrev.price && bar.c < bar.o && bodySize >= range * 0.48) {
+          return {
+            sweep: {
+              sweptLevel: sweptPrev.price,
+              direction: 'SELL',
+              timestampMs: bar.t,
+              sweepExtreme: Math.max(prevBar.h, bar.h),
+              method: 'METHOD_B_RECLAIM',
+              tier: 'TIER_A_REVERSAL',
+              detail: `2-Bar OB Sweep & Reclaim @ ${sweptPrev.price.toFixed(spec.decimals)}`,
             },
             waitReason: '',
           };
@@ -480,15 +512,15 @@ function analyzeTimeframeBosAndFvg(params: {
   const splitIdx = Math.max(6, recent.length - 8);
   const priorSlice = recent.slice(0, splitIdx);
 
-  const priorSwingHigh = Math.max(...priorSlice.map((b) => b.h));
-  const priorSwingLow = Math.min(...priorSlice.map((b) => b.l));
+  const structuralTarget =
+    bias === 'BUY' ? Math.max(...priorSlice.map((b) => b.h)) : Math.min(...priorSlice.map((b) => b.l));
 
   let bosBarIdx = -1;
   let displacementPassed = false;
 
   for (let i = sliceStart + splitIdx; i < bars.length; i++) {
     const b = bars[i];
-    const broke = bias === 'BUY' ? b.c > priorSwingHigh : b.c < priorSwingLow;
+    const broke = bias === 'BUY' ? b.c > structuralTarget : b.c < structuralTarget;
     if (!broke) continue;
 
     const alignedClose = bias === 'BUY' ? b.c > b.o : b.c < b.o;
@@ -516,7 +548,7 @@ function analyzeTimeframeBosAndFvg(params: {
       rejectedWeakOrOverlappingFvg: false,
       reason: bosConfirmed
         ? `${timeframe} break lacked ${minDispAtr}x ATR directional displacement candle`
-        : `Awaiting ${timeframe} closed-candle Break of Structure (${bias === 'BUY' ? `>${priorSwingHigh.toFixed(spec.decimals)}` : `<${priorSwingLow.toFixed(spec.decimals)}`})`,
+        : `Awaiting ${timeframe} closed-candle Break of Structure (${bias === 'BUY' ? `>${structuralTarget.toFixed(spec.decimals)}` : `<${structuralTarget.toFixed(spec.decimals)}`})`,
     };
   }
 
@@ -701,25 +733,31 @@ export function evaluateFiveFilterStrategy(params: {
   const currentPrice =
     m5[m5.length - 1]?.c ?? m15[m15.length - 1]?.c ?? h1[h1.length - 1]?.c ?? 0;
 
+  const marketHours = getMarketHoursState(nowMs);
+  const isHighVolNy = marketHours.session === 'LONDON_NY_OVERLAP' || marketHours.session === 'NEW_YORK';
+
   // Filter 1: H4 Trend Structure (Strict EMA 50/200 -> Tier A; H4 EMA 20/50 transition -> Tier B)
+  // During high-volatility NY / Overlap hours, also require price to hold the H4 EMA20 side to avoid US-open counter-momentum traps.
   let bias: SignalDirection | 'NEUTRAL' = 'NEUTRAL';
   let filter1Tier: SignalTier = 'TIER_A_REVERSAL';
   let filter1Reason = '';
   if (ema50 !== null && ema200 !== null && lastH4Close > 0) {
-    if (lastH4Close > ema50 && lastH4Close > ema200) {
+    if (lastH4Close > ema50 && lastH4Close > ema200 && (!isHighVolNy || ema20 === null || (lastH4Close > ema20 && ema20 > ema50))) {
       bias = 'BUY';
       filter1Tier = 'TIER_A_REVERSAL';
-    } else if (lastH4Close < ema50 && lastH4Close < ema200) {
+    } else if (lastH4Close < ema50 && lastH4Close < ema200 && (!isHighVolNy || ema20 === null || (lastH4Close < ema20 && ema20 < ema50))) {
       bias = 'SELL';
       filter1Tier = 'TIER_A_REVERSAL';
-    } else if (ema20 !== null && lastH4Close > ema20 && lastH4Close > ema50) {
+    } else if (!isHighVolNy && ema20 !== null && lastH4Close > ema20 && lastH4Close > ema50) {
       bias = 'BUY';
       filter1Tier = 'TIER_B_CONTINUATION';
-    } else if (ema20 !== null && lastH4Close < ema20 && lastH4Close < ema50) {
+    } else if (!isHighVolNy && ema20 !== null && lastH4Close < ema20 && lastH4Close < ema50) {
       bias = 'SELL';
       filter1Tier = 'TIER_B_CONTINUATION';
     } else {
-      filter1Reason = `H4 price (${lastH4Close.toFixed(spec.decimals)}) consolidating across EMA20/50/200`;
+      filter1Reason = isHighVolNy
+        ? `NY high-volatility session requires full H4 EMA 20/50/200 alignment`
+        : `H4 price (${lastH4Close.toFixed(spec.decimals)}) consolidating across EMA20/50/200`;
     }
   } else {
     filter1Reason = 'Insufficient closed H4 candles for EMA 50/200 calculation';
@@ -763,14 +801,14 @@ export function evaluateFiveFilterStrategy(params: {
       ? `${ob.zoneKind === 'H1_FVG' ? 'H1 FVG ZONE' : `${ob.mode} OB`} (${ob.impulseRatio}x ATR)`
       : obRes.waitReason,
     detail: ob
-      ? `Zone ${ob.low.toFixed(spec.decimals)} – ${ob.high.toFixed(spec.decimals)} (${ob.touches} touch)`
+      ? `Zone ${ob.low.toFixed(spec.decimals)} – ${ob.high.toFixed(spec.decimals)} (${ob.touches} visit)`
       : `WAIT: ${obRes.waitReason}`,
   };
 
-  // Filter 3: Adaptive Liquidity Confirmation (Methods A, B, C)
+  // Filter 3: Adaptive Liquidity Confirmation (Methods A, B, C & 2-Bar Sweeps on M15)
   const sweepRes =
     bias !== 'NEUTRAL'
-      ? detectLiquidityConfirmation(closedM15, closedH1, bias, ob, pair)
+      ? detectLiquidityConfirmation(closedM15, closedH1, bias, ob, h1Atr, pair)
       : { sweep: null, waitReason: 'H4 trend is neutral' };
   const sweep = sweepRes.sweep;
   const filter3Passed = Boolean(sweep);
@@ -901,21 +939,18 @@ export function evaluateFiveFilterStrategy(params: {
     }
   }
 
-  // Filter 5: Session, News & Risk Management (USD Correlation is non-blocking Split-Risk Advisory)
-  const marketHours = getMarketHoursState(nowMs);
+  // Filter 5: Session, News & Risk Management (No Signal Count Cap; USD Correlation is Split-Risk Advisory)
   const newsGuard = evaluateNewsGuard(nowMs);
   const usdBias = bias === 'NEUTRAL' ? null : getUsdBias(bias);
   const correlatedExposure = Boolean(usdBias && usdLock?.[usdBias]?.locked && usdLock[usdBias].pair !== pair);
-  const capReached = Boolean(dailyRisk && (dailyRisk.halted || dailyRisk.signalsToday >= dailyRisk.maxSignalsPerDay));
+  const haltedBySl = Boolean(dailyRisk && dailyRisk.halted);
 
   let blockedReason: string | null = null;
   if (!marketHours.isOpen) blockedReason = marketHours.reason;
   else if (newsGuard.inBlackout) blockedReason = `USD News Blackout: ${newsGuard.activeEvent?.title}`;
   else if (newsGuard.cancelPendingWindow) blockedReason = 'Pre-News 15m Guard Active';
-  else if (capReached) {
-    blockedReason = dailyRisk?.halted
-      ? 'Daily Halt: 2 SL hits reached'
-      : `Daily Cap: Max ${dailyRisk?.maxSignalsPerDay ?? 4} signals/day reached`;
+  else if (haltedBySl) {
+    blockedReason = `Daily Halt: ${dailyRisk?.maxSlHitsPerDay ?? 3} SL hits reached`;
   }
 
   const filter5Passed = !blockedReason;
@@ -932,7 +967,7 @@ export function evaluateFiveFilterStrategy(params: {
       blockedReason ||
       (correlatedExposure && usdBias
         ? `Split-Risk Advisory: ${usdBias} active on ${usdLock![usdBias].pair} (0.5% recommended if single account)`
-        : `${marketHours.gmtTimeFormatted} · News Clear · Daily Caps OK`),
+        : `${marketHours.gmtTimeFormatted} · News Clear · No Signal Cap`),
   };
 
   let proposedSetup: PairEvaluation['proposedSetup'] = null;
@@ -946,7 +981,8 @@ export function evaluateFiveFilterStrategy(params: {
     }
     const entryPrice = roundPrice(pair, entryRaw);
     const activeTfAtr = entryTimeframe === 'M5' && m5Atr > 0 ? Math.max(m5Atr, m15Atr * 0.6) : m15Atr;
-    const slBuffer = roundPrice(pair, Math.max(0.5 * activeTfAtr, spec.minStopBuffer));
+    const atrBufferMult = isHighVolNy ? 0.85 : 0.5;
+    const slBuffer = roundPrice(pair, Math.max(atrBufferMult * activeTfAtr, spec.minStopBuffer));
 
     // Use H1 OB extreme when within reasonable institutional range (<= 2.5x H1 ATR of entry);
     // otherwise anchor to the structural liquidity sweep extreme / active FVG boundary so SL stays tight.
