@@ -2,9 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { backtestToCsv, getLatestBacktestOrEmpty, runWalkForwardBacktest } from './backtester.js';
-import { readCachedFeed, readSignals, writeCachedFeed, writeSignals } from './cache.js';
-import { evaluateNewsGuard, getMarketHoursState } from './calendar.js';
-import { computeUsdLock, runTickEvaluation } from './engine.js';
+import { readCachedFeed, writeCachedFeed, writeSignals } from './cache.js';
+import { getMarketHoursState } from './calendar.js';
+import { runTickEvaluation, syncLiveSignalOutcomes } from './engine.js';
 import { ALL_FEEDS, isValidFeedId, isValidMetalPair } from './instruments.js';
 import { getFeedBars, getLiveQuotes } from './marketData.js';
 import type { FeedId, FeedStatus, OhlcBar } from './types.js';
@@ -76,15 +76,16 @@ export async function handleQuotes(_req: ApiRequest, res: ApiResponse): Promise<
   try {
     const now = Date.now();
     const quotes = await getLiveQuotes();
-    const marketHours = getMarketHoursState(now);
-    const newsGuard = evaluateNewsGuard(now);
-    const usdLock = computeUsdLock(readSignals());
+    const synced = syncLiveSignalOutcomes(quotes, now);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     sendJson(res, 200, {
       quotes,
-      marketHours,
-      newsGuard,
-      usdLock,
+      marketHours: synced.marketHours,
+      newsGuard: synced.newsGuard,
+      usdLock: synced.usdLock,
+      dailyRisk: synced.dailyRisk,
+      trackRecord: synced.trackRecord,
+      signals: synced.signals,
       timestamp: now,
     });
   } catch {
@@ -104,16 +105,39 @@ export async function handleQuotesStream(req: ApiRequest, res: ApiResponse): Pro
     closed = true;
   });
 
+  let lastSignalsSignature = '';
+
   const pushTick = async () => {
     if (closed) return;
     try {
       const now = Date.now();
       const quotes = await getLiveQuotes();
-      const marketHours = getMarketHoursState(now);
-      const newsGuard = evaluateNewsGuard(now);
-      const usdLock = computeUsdLock(readSignals());
-      const payload = JSON.stringify({ quotes, marketHours, newsGuard, usdLock, timestamp: now });
-      res.write(`event: quote\ndata: ${payload}\n\n`);
+      const synced = syncLiveSignalOutcomes(quotes, now);
+      const quotePayload = JSON.stringify({
+        quotes,
+        marketHours: synced.marketHours,
+        newsGuard: synced.newsGuard,
+        usdLock: synced.usdLock,
+        dailyRisk: synced.dailyRisk,
+        timestamp: now,
+      });
+      res.write(`event: quote\ndata: ${quotePayload}\n\n`);
+
+      const sigSignature = synced.signals
+        .slice(0, 20)
+        .map((s) => `${s.id}:${s.status}:${s.stopLoss}:${s.rMultiple}`)
+        .join('|');
+      if (synced.changed || sigSignature !== lastSignalsSignature) {
+        lastSignalsSignature = sigSignature;
+        const sigPayload = JSON.stringify({
+          signals: synced.signals,
+          trackRecord: synced.trackRecord,
+          usdLock: synced.usdLock,
+          dailyRisk: synced.dailyRisk,
+          timestamp: now,
+        });
+        res.write(`event: signals\ndata: ${sigPayload}\n\n`);
+      }
     } catch {
       res.write(`event: ping\ndata: ${JSON.stringify({ timestamp: Date.now() })}\n\n`);
     }

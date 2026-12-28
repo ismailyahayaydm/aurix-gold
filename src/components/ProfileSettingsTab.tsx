@@ -346,6 +346,19 @@ export const ProfileSettingsTab: React.FC<ProfileSettingsTabProps> = ({ onTestAl
           </label>
         </div>
 
+        {/* Order Execution Mode */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-stone-200 dark:border-slate-800">
+          <div>
+            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">Order Execution Mode</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              All confirmed signals execute immediately as Market Orders at live Bid/Ask so setups do not expire waiting for pullbacks.
+            </p>
+          </div>
+          <span className="px-3 py-1.5 text-xs font-semibold rounded-md border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+            Market Order (Immediate)
+          </span>
+        </div>
+
         {/* Customizable Risk / Trade (%) */}
         <div className="space-y-2 pt-2 border-t border-stone-200 dark:border-slate-800">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -432,7 +445,7 @@ export const ProfileSettingsTab: React.FC<ProfileSettingsTabProps> = ({ onTestAl
           <div>
             <p className="text-sm font-medium text-slate-900 dark:text-slate-100">Push Notification Alerts</p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Browser OS notifications with automatic in-app alert banner fallback when new XAU/USD or XAG/USD signals trigger.
+              OS push notifications (desktop &amp; mobile PWA) plus in-app alerts for New Entries, TP1 Hit (SL to Break-Even), TP2 Hit, and Stop-Loss Hit.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -501,8 +514,28 @@ export const ProfileSettingsTab: React.FC<ProfileSettingsTabProps> = ({ onTestAl
                       <span className={entry.direction === 'BUY' ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-rose-600 dark:text-rose-400 font-semibold'}>
                         {entry.direction}
                       </span>
+                      <span
+                        className={`text-xs font-semibold ${
+                          entry.status === 'TP2_HIT' || entry.status === 'TP1_HIT' || (entry.status === 'SETTLED' && entry.rMultiple > 0)
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : entry.status === 'SL_HIT'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : entry.status === 'ACTIVE'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {entry.status === 'TP1_HIT'
+                          ? 'TP1 HIT · RUNNER'
+                          : entry.status === 'SETTLED' && entry.rMultiple >= 0.75
+                            ? 'TP1 + BE'
+                            : entry.status.replace('_', ' ')}
+                      </span>
                       <span className="text-xs text-slate-500 dark:text-slate-400">
-                        {entry.status} · Risk {entry.riskPercent}%
+                        · Risk {entry.riskPercent}%
+                        {entry.rMultiple !== 0
+                          ? ` · ${entry.rMultiple > 0 ? '+' : ''}${entry.rMultiple.toFixed(2)}R`
+                          : ''}
                       </span>
                     </div>
                     <button
@@ -517,7 +550,11 @@ export const ProfileSettingsTab: React.FC<ProfileSettingsTabProps> = ({ onTestAl
 
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
                     <span>Entry {formatPrice(entry.pair, entry.entryPrice)}</span>
-                    <span>SL {formatPrice(entry.pair, entry.stopLoss)}</span>
+                    <span>
+                      {Math.abs(entry.stopLoss - entry.entryPrice) < 1e-6 && (entry.status === 'TP1_HIT' || entry.rMultiple > 0)
+                        ? `SL (BE) ${formatPrice(entry.pair, entry.stopLoss)}`
+                        : `SL ${formatPrice(entry.pair, entry.stopLoss)}`}
+                    </span>
                     <span>TP1 {formatPrice(entry.pair, entry.tp1)}</span>
                     <span>TP2 {formatPrice(entry.pair, entry.tp2)}</span>
                   </div>

@@ -12,6 +12,7 @@ import type {
   BacktestTrade,
   DailyRiskState,
   EntryTimeframe,
+  ExecutionMode,
   MetalPair,
   OhlcBar,
   SignalTier,
@@ -51,6 +52,7 @@ interface SimOpenTrade {
   usdBias: UsdBias;
   entryTimeframe: EntryTimeframe;
   signalTier: SignalTier;
+  executionMode: ExecutionMode;
   session: TradingSessionBucket;
   status: 'PENDING' | 'ACTIVE' | 'TP1_HIT';
   entryPrice: number;
@@ -219,6 +221,7 @@ function simulateSingleMode(
           usdBias: tr.usdBias,
           entryTimeframe: tr.entryTimeframe,
           signalTier: tr.signalTier,
+          executionMode: tr.executionMode,
           session: tr.session,
           entryTime: tr.createdAt,
           exitTime: ts,
@@ -283,6 +286,7 @@ function simulateSingleMode(
             usdBias: tr.usdBias,
             entryTimeframe: tr.entryTimeframe,
             signalTier: tr.signalTier,
+            executionMode: tr.executionMode,
             session: tr.session,
             entryTime: tr.createdAt,
             exitTime: ts,
@@ -330,6 +334,7 @@ function simulateSingleMode(
             usdBias: tr.usdBias,
             entryTimeframe: tr.entryTimeframe,
             signalTier: tr.signalTier,
+            executionMode: tr.executionMode,
             session: tr.session,
             entryTime: tr.createdAt,
             exitTime: ts,
@@ -356,6 +361,7 @@ function simulateSingleMode(
             usdBias: tr.usdBias,
             entryTimeframe: tr.entryTimeframe,
             signalTier: tr.signalTier,
+            executionMode: tr.executionMode,
             session: tr.session,
             entryTime: tr.createdAt,
             exitTime: ts,
@@ -442,6 +448,7 @@ function simulateSingleMode(
         dailyRisk,
         usdLock,
         filter4Mode: strategyMode,
+        executionMode: 'MARKET',
         excludeFormingBars: false,
       });
 
@@ -466,7 +473,21 @@ function simulateSingleMode(
         usedFvgKeys.add(fvgKey);
         const sessionEnd = new Date(ts);
         sessionEnd.setUTCHours(22, 0, 0, 0);
+        const isMarket = (setup.executionMode ?? 'MARKET') === 'MARKET';
         const expiryMinutes = setup.timeframe === 'M5' ? 60 : 120;
+        const spreadPts = spec.spreadAllowance * 0.7;
+        const fillHalfSpread = spreadPts / 2;
+        const filledEntry = isMarket
+          ? roundPrice(
+              pair,
+              setup.direction === 'BUY'
+                ? setup.entryPrice + fillHalfSpread + spec.slippagePoints * 0.5
+                : setup.entryPrice - fillHalfSpread - spec.slippagePoints * 0.5,
+            )
+          : setup.entryPrice;
+        const filledRisk = isMarket
+          ? roundPrice(pair, Math.max(spec.pipSize, Math.abs(filledEntry - setup.stopLoss)))
+          : setup.riskDistance;
 
         openTrades.push({
           id: `bt_${strategyMode}_${pair.replace('/', '')}_${ts}`,
@@ -475,17 +496,28 @@ function simulateSingleMode(
           usdBias,
           entryTimeframe: setup.timeframe,
           signalTier: evalRes.signalTier,
+          executionMode: isMarket ? 'MARKET' : 'PENDING_LIMIT',
           session: sessionBucket,
-          status: 'PENDING',
-          entryPrice: setup.entryPrice,
+          status: isMarket ? 'ACTIVE' : 'PENDING',
+          entryPrice: filledEntry,
           stopLoss: setup.stopLoss,
-          tp1: setup.tp1,
-          tp2: setup.tp2,
-          riskPoints: setup.riskDistance,
-          spreadPoints: spec.spreadAllowance * 0.7,
+          tp1: isMarket
+            ? roundPrice(
+                pair,
+                setup.direction === 'BUY' ? filledEntry + 1.5 * filledRisk : filledEntry - 1.5 * filledRisk,
+              )
+            : setup.tp1,
+          tp2: isMarket
+            ? roundPrice(
+                pair,
+                setup.direction === 'BUY' ? filledEntry + 3.0 * filledRisk : filledEntry - 3.0 * filledRisk,
+              )
+            : setup.tp2,
+          riskPoints: filledRisk,
+          spreadPoints: spreadPts,
           slippagePoints: spec.slippagePoints,
           createdAt: ts,
-          expiresAt: Math.min(ts + expiryMinutes * 60_000, sessionEnd.getTime()),
+          expiresAt: isMarket ? sessionEnd.getTime() : Math.min(ts + expiryMinutes * 60_000, sessionEnd.getTime()),
         });
         dayRec.signals += 1;
         dailyRisk.signalsToday = dayRec.signals;

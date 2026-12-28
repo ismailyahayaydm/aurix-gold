@@ -311,15 +311,33 @@ export const MultiTimeframeChart: React.FC<MultiTimeframeChartProps> = ({
                   stroke="#38BDF8"
                   strokeWidth="1.25"
                 />
+                <text
+                  x={padLeft + 6}
+                  y={priceToY(activeSignal.entryPrice) - 3}
+                  fontSize="9.5"
+                  fill="#38BDF8"
+                  className="font-mono"
+                >
+                  ENTRY {formatPrice(pair, activeSignal.entryPrice)}
+                </text>
                 <line
                   x1={padLeft}
                   x2={width - padRight}
                   y1={priceToY(activeSignal.stopLoss)}
                   y2={priceToY(activeSignal.stopLoss)}
-                  stroke="#EF4444"
+                  stroke={activeSignal.movedToBreakeven ? '#10B981' : '#EF4444'}
                   strokeWidth="1.25"
                   strokeDasharray="4 2"
                 />
+                <text
+                  x={padLeft + 6}
+                  y={priceToY(activeSignal.stopLoss) - 3}
+                  fontSize="9.5"
+                  fill={activeSignal.movedToBreakeven ? '#10B981' : '#EF4444'}
+                  className="font-mono"
+                >
+                  {activeSignal.movedToBreakeven ? 'SL (BE)' : 'SL'} {formatPrice(pair, activeSignal.stopLoss)}
+                </text>
                 <line
                   x1={padLeft}
                   x2={width - padRight}
@@ -329,6 +347,15 @@ export const MultiTimeframeChart: React.FC<MultiTimeframeChartProps> = ({
                   strokeWidth="1.25"
                   strokeDasharray="4 2"
                 />
+                <text
+                  x={padLeft + 6}
+                  y={priceToY(activeSignal.tp1) - 3}
+                  fontSize="9.5"
+                  fill="#10B981"
+                  className="font-mono"
+                >
+                  {activeSignal.status === 'TP1_HIT' ? 'TP1 HIT' : 'TP1'} {formatPrice(pair, activeSignal.tp1)}
+                </text>
                 <line
                   x1={padLeft}
                   x2={width - padRight}
@@ -337,6 +364,15 @@ export const MultiTimeframeChart: React.FC<MultiTimeframeChartProps> = ({
                   stroke="#22C55E"
                   strokeWidth="1.5"
                 />
+                <text
+                  x={padLeft + 6}
+                  y={priceToY(activeSignal.tp2) - 3}
+                  fontSize="9.5"
+                  fill="#22C55E"
+                  className="font-mono"
+                >
+                  TP2 {formatPrice(pair, activeSignal.tp2)}
+                </text>
               </g>
             )}
 

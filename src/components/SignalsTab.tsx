@@ -14,8 +14,9 @@ import {
   Sun,
   Unlock,
 } from 'lucide-react';
-import { formatPrice } from '../../lib/aurix/instruments';
+import { formatPrice, pointsToPips } from '../../lib/aurix/instruments';
 import type { DashboardSnapshot, MetalPair, Timeframe, TradingSignal } from '../../lib/aurix/types';
+import type { SignalAlertItem } from '../App';
 import { COVER_PRESETS, useFirebase } from './FirebaseProvider';
 import { MultiTimeframeChart } from './MultiTimeframeChart';
 import { PWAInstallButton } from './PWAControls';
@@ -32,6 +33,7 @@ interface SignalsTabProps {
   onToggleTheme: () => void;
   onTogglePushAlerts: () => Promise<void>;
   onInAppNotify: (msg: string) => void;
+  recentAlerts?: SignalAlertItem[];
 }
 
 export const SignalsTab: React.FC<SignalsTabProps> = ({
@@ -46,6 +48,7 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
   onToggleTheme,
   onTogglePushAlerts,
   onInAppNotify,
+  recentAlerts = [],
 }) => {
   const { user, profile, journal, saveSignalToJournal } = useFirebase();
   const [clockNow, setClockNow] = useState(Date.now());
@@ -92,6 +95,13 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
   const allOpenSignals = snapshot.signals.filter(
     (s) => s.status === 'PENDING' || s.status === 'ACTIVE' || s.status === 'TP1_HIT',
   );
+  const recentOutcomeSignals = snapshot.signals
+    .filter(
+      (s) =>
+        (s.status === 'TP2_HIT' || s.status === 'SL_HIT' || s.status === 'SETTLED') &&
+        s.closeReason !== 'Superseded by Market Order execution mode',
+    )
+    .slice(0, 5);
 
   const gmtString = useMemo(() => {
     const d = new Date(clockNow);
@@ -487,11 +497,11 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
         {allOpenSignals.length === 0 ? (
           <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-6 text-center space-y-2">
             <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-              No active or pending {selectedPair} setup meets all 5 institutional gates right now.
+              No active {selectedPair} Market Order setup meets all 5 institutional gates right now.
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xl mx-auto">
-              Aurix Gold only issues signals when H4 EMA 50/200 trend, unmitigated H1 Order Block,
-              adaptive liquidity sweep, M15 or M5 closed-candle BOS + clean FVG midpoint, and session, news &amp; daily risk rules align simultaneously.
+              Aurix Gold only issues Market Order signals when H4 EMA 50/200 trend, unmitigated H1 Order Block,
+              adaptive liquidity sweep, M15 or M5 closed-candle BOS + clean FVG, and session, news &amp; daily risk rules align simultaneously.
             </p>
           </div>
         ) : (
@@ -500,8 +510,13 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
               const isSaved = savedIds.has(sig.id);
               const correlatedOverlap = allOpenSignals.find((o) => o.pair !== sig.pair && o.usdBias === sig.usdBias);
               const entryTf = sig.entryTimeframe || sig.timeframe;
+              const isMarket = sig.executionMode === 'MARKET';
               const priceLevels = [
-                { key: 'entry', label: `Entry (${entryTf} FVG Mid)`, value: formatPrice(sig.pair, sig.entryPrice) },
+                {
+                  key: 'entry',
+                  label: isMarket ? 'Entry (Market)' : `Entry (${entryTf} FVG Mid)`,
+                  value: formatPrice(sig.pair, sig.entryPrice),
+                },
                 {
                   key: 'sl',
                   label: sig.movedToBreakeven ? 'Stop-Loss (BE)' : 'Stop-Loss',
@@ -510,6 +525,21 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
                 { key: 'tp1', label: 'TP1 (1:1.5)', value: formatPrice(sig.pair, sig.tp1) },
                 { key: 'tp2', label: 'TP2 (1:3.0)', value: formatPrice(sig.pair, sig.tp2) },
               ];
+
+              const liveQuote = snapshot.quotes[sig.pair];
+              const liveMark = sig.direction === 'BUY' ? liveQuote.bid : liveQuote.ask;
+              const floatingDiff = sig.direction === 'BUY' ? liveMark - sig.entryPrice : sig.entryPrice - liveMark;
+              const floatingR = sig.riskPoints > 0 ? floatingDiff / sig.riskPoints : 0;
+              const floatingPips = pointsToPips(sig.pair, floatingDiff);
+              const tp1Reached = sig.status === 'TP1_HIT';
+              const totalTargetSpan = Math.abs(sig.tp2 - sig.entryPrice);
+              const progressPct =
+                totalTargetSpan > 0
+                  ? Math.max(0, Math.min(100, ((sig.direction === 'BUY' ? liveMark - sig.entryPrice : sig.entryPrice - liveMark) / totalTargetSpan) * 100))
+                  : 0;
+              const distToTp1 = sig.direction === 'BUY' ? sig.tp1 - liveMark : liveMark - sig.tp1;
+              const distToTp2 = sig.direction === 'BUY' ? sig.tp2 - liveMark : liveMark - sig.tp2;
+              const distToSl = sig.direction === 'BUY' ? liveMark - sig.stopLoss : sig.stopLoss - liveMark;
 
               return (
                 <div
@@ -523,7 +553,17 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         {sig.signalTier === 'TIER_B_CONTINUATION' ? 'Tier B Continuation' : 'Tier A Reversal'} ·{' '}
-                        {sig.usdBias} · {entryTf} Trigger · {sig.status.replace('_', ' ')} · Risk {profile.riskPercent}%
+                        {sig.usdBias} · {entryTf} Trigger · {isMarket ? 'MARKET' : 'LIMIT'} ·{' '}
+                        <span
+                          className={
+                            tp1Reached
+                              ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                              : 'font-semibold text-amber-600 dark:text-amber-400'
+                          }
+                        >
+                          {tp1Reached ? 'TP1 HIT (TRACING TP2)' : sig.status.replace('_', ' ')}
+                        </span>{' '}
+                        · Risk {profile.riskPercent}%
                       </p>
                     </div>
                     <button
@@ -544,6 +584,55 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
                         </>
                       )}
                     </button>
+                  </div>
+
+                  {/* Live TP1 / TP2 / SL Tracing Bar */}
+                  <div className="rounded-lg border border-stone-200 dark:border-slate-800 bg-stone-50 dark:bg-slate-950/60 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                      <span className="text-slate-600 dark:text-slate-300">
+                        Live {sig.direction === 'BUY' ? 'Bid' : 'Ask'}:{' '}
+                        <strong className="text-slate-900 dark:text-slate-100">{formatPrice(sig.pair, liveMark)}</strong>
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          floatingR > 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : floatingR < 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {floatingR >= 0 ? '+' : ''}
+                        {floatingR.toFixed(2)}R ({floatingPips >= 0 ? '+' : ''}
+                        {floatingPips} pips)
+                      </span>
+                    </div>
+
+                    <div className="relative h-2 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          floatingR >= 0 ? 'bg-emerald-500' : 'bg-rose-500'
+                        }`}
+                        style={{ width: `${tp1Reached ? Math.max(50, progressPct) : progressPct}%` }}
+                      />
+                      <div className="absolute top-0 bottom-0 left-1/2 w-0.5 bg-white/80 dark:bg-slate-950" aria-hidden="true" />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      <span className={sig.movedToBreakeven ? 'text-emerald-600 dark:text-emerald-400 font-medium' : ''}>
+                        {sig.movedToBreakeven
+                          ? `SL @ BE (${formatPrice(sig.pair, sig.stopLoss)})`
+                          : `SL ${distToSl > 0 ? `${formatPrice(sig.pair, distToSl)} away` : 'testing'}`}
+                      </span>
+                      <span className={tp1Reached ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : ''}>
+                        {tp1Reached
+                          ? 'TP1 HIT (+0.75R Locked)'
+                          : `TP1 ${distToTp1 > 0 ? `${formatPrice(sig.pair, distToTp1)} away` : 'reached'}`}
+                      </span>
+                      <span>
+                        TP2 {distToTp2 > 0 ? `${formatPrice(sig.pair, distToTp2)} away` : 'reached'}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -581,13 +670,113 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-stone-200 dark:border-slate-800">
                     <span>SL Buffer: {formatPrice(sig.pair, sig.slBuffer)}</span>
                     <span>
-                      Issued {new Date(sig.createdAt).toUTCString().slice(17, 22)} GMT · Expires{' '}
-                      {new Date(sig.expiresAt).toUTCString().slice(17, 22)} GMT
+                      Issued {new Date(sig.createdAt).toUTCString().slice(17, 22)} GMT
+                      {sig.tp1HitAt
+                        ? ` · TP1 ${new Date(sig.tp1HitAt).toUTCString().slice(17, 22)} GMT`
+                        : isMarket
+                          ? ' · Tracing to TP1 / TP2 / SL'
+                          : ` · Expires ${new Date(sig.expiresAt).toUTCString().slice(17, 22)} GMT`}
                     </span>
                   </div>
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {/* Recent Traced Outcomes & Push Alerts Strip */}
+        {(recentOutcomeSignals.length > 0 || recentAlerts.length > 0) && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2">
+            {recentOutcomeSignals.length > 0 && (
+              <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Recent Traced Outcomes (TP1 / TP2 / SL)
+                  </h3>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">Latest {recentOutcomeSignals.length}</span>
+                </div>
+                <div className="divide-y divide-stone-200 dark:divide-slate-800 text-xs">
+                  {recentOutcomeSignals.map((sig) => (
+                    <div key={sig.id} className="py-2 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                          {sig.pair} · {sig.direction} ·{' '}
+                          <span
+                            className={
+                              sig.rMultiple > 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : sig.rMultiple < 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-slate-500'
+                            }
+                          >
+                            {sig.status === 'SETTLED' && sig.movedToBreakeven
+                              ? 'TP1 + BE'
+                              : sig.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <p className="text-slate-500 dark:text-slate-400 truncate">
+                          {sig.closeReason || 'Closed'}
+                        </p>
+                      </div>
+                      <div className="text-right font-mono tabular-nums shrink-0">
+                        <div
+                          className={`font-semibold ${
+                            sig.rMultiple > 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : sig.rMultiple < 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-500'
+                          }`}
+                        >
+                          {sig.rMultiple >= 0 ? '+' : ''}
+                          {sig.rMultiple.toFixed(2)}R
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {sig.closedAt ? `${new Date(sig.closedAt).toUTCString().slice(17, 22)} GMT` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {recentAlerts.length > 0 && (
+              <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Signal &amp; TP/SL Alerts Feed
+                  </h3>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {profile.pushAlertsEnabled ? 'Push On' : 'In-App Only'}
+                  </span>
+                </div>
+                <div className="divide-y divide-stone-200 dark:divide-slate-800 text-xs max-h-56 overflow-y-auto">
+                  {recentAlerts.map((alert) => (
+                    <div key={alert.id} className="py-2 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div
+                          className={`font-semibold ${
+                            alert.tone === 'tp'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : alert.tone === 'sl'
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {alert.title}
+                        </div>
+                        <p className="text-slate-500 dark:text-slate-400">{alert.body}</p>
+                      </div>
+                      <span className="font-mono tabular-nums text-[11px] text-slate-400 shrink-0">
+                        {new Date(alert.timestamp).toUTCString().slice(17, 22)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>

@@ -5,6 +5,7 @@ import type {
   ChartAnnotations,
   DailyRiskState,
   EntryTimeframe,
+  ExecutionMode,
   Filter4Classification,
   FilterResult,
   MetalPair,
@@ -701,6 +702,8 @@ export function evaluateFiveFilterStrategy(params: {
   dailyRisk?: DailyRiskState;
   usdLock?: UsdLockState;
   filter4Mode?: Filter4EvaluationMode;
+  executionMode?: ExecutionMode;
+  marketPrices?: { buy: number; sell: number };
   excludeFormingBars?: boolean;
 }): PairEvaluation {
   const {
@@ -714,6 +717,8 @@ export function evaluateFiveFilterStrategy(params: {
     dailyRisk,
     usdLock,
     filter4Mode = 'AUTO_DUAL',
+    executionMode = 'MARKET',
+    marketPrices,
     excludeFormingBars = true,
   } = params;
 
@@ -972,12 +977,23 @@ export function evaluateFiveFilterStrategy(params: {
 
   let proposedSetup: PairEvaluation['proposedSetup'] = null;
   if (bias !== 'NEUTRAL' && ob && activeFvg && entryTimeframe) {
-    let entryRaw = activeFvg.midpoint;
-    // Anchor entry cleanly if current price is already favorable relative to midpoint
-    if (bias === 'BUY' && entryRaw > currentPrice) {
-      entryRaw = currentPrice;
-    } else if (bias === 'SELL' && entryRaw < currentPrice) {
-      entryRaw = currentPrice;
+    const liveMarketEntry =
+      bias === 'BUY'
+        ? marketPrices?.buy && marketPrices.buy > 0
+          ? marketPrices.buy
+          : currentPrice
+        : marketPrices?.sell && marketPrices.sell > 0
+          ? marketPrices.sell
+          : currentPrice;
+
+    let entryRaw = executionMode === 'MARKET' ? liveMarketEntry : activeFvg.midpoint;
+    // In pending-limit mode, anchor entry cleanly if current price is already favorable relative to midpoint
+    if (executionMode === 'PENDING_LIMIT') {
+      if (bias === 'BUY' && entryRaw > currentPrice) {
+        entryRaw = currentPrice;
+      } else if (bias === 'SELL' && entryRaw < currentPrice) {
+        entryRaw = currentPrice;
+      }
     }
     const entryPrice = roundPrice(pair, entryRaw);
     const activeTfAtr = entryTimeframe === 'M5' && m5Atr > 0 ? Math.max(m5Atr, m15Atr * 0.6) : m15Atr;
@@ -1024,19 +1040,26 @@ export function evaluateFiveFilterStrategy(params: {
         riskDistance,
         slBuffer,
         fvgTimestampMs: activeFvg.timestampMs,
+        executionMode,
       };
     } else {
       filter4Passed = false;
       filter4Classification = 'INVALID SETUP';
       entryTimeframe = null;
       filter4Summary = 'Risk / SL alignment failed institutional bounds';
-      filter4Detail = 'INVALID SETUP: FVG midpoint invalid relative to Stop-Loss anchor.';
+      filter4Detail = 'INVALID SETUP: Market entry invalid relative to Stop-Loss anchor.';
     }
   }
 
-  if (filter4Passed && activeFvg && entryTimeframe) {
-    filter4Summary = `${filter4Classification} · FVG Mid @ ${activeFvg.midpoint.toFixed(spec.decimals)}`;
-    filter4Detail = `${entryTimeframe} closed-candle BOS + ATR displacement + clean FVG midpoint (${spread.toFixed(spec.decimals)} spread OK)`;
+  if (filter4Passed && activeFvg && entryTimeframe && proposedSetup) {
+    filter4Summary =
+      proposedSetup.executionMode === 'MARKET'
+        ? `${filter4Classification} · Market @ ${proposedSetup.entryPrice.toFixed(spec.decimals)}`
+        : `${filter4Classification} · FVG Mid @ ${activeFvg.midpoint.toFixed(spec.decimals)}`;
+    filter4Detail =
+      proposedSetup.executionMode === 'MARKET'
+        ? `${entryTimeframe} closed-candle BOS + ATR displacement + clean FVG (Market execution; FVG mid ${activeFvg.midpoint.toFixed(spec.decimals)}, spread ${spread.toFixed(spec.decimals)} OK)`
+        : `${entryTimeframe} closed-candle BOS + ATR displacement + clean FVG midpoint (${spread.toFixed(spec.decimals)} spread OK)`;
   }
 
   const signalTier: SignalTier =

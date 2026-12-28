@@ -61,6 +61,7 @@ export function computeTrackRecord(signals: TradingSignal[]): TrackRecordStats {
   const losses = closed.filter((s) => s.rMultiple < 0).length;
   const breakevens = closed.filter((s) => s.rMultiple === 0).length;
   const expiredPending = signals.filter((s) => s.status === 'EXPIRED').length;
+  const tp1HitCount = signals.filter((s) => s.status === 'TP1_HIT').length;
   const activeOrPendingCount = signals.filter(
     (s) => s.status === 'PENDING' || s.status === 'ACTIVE' || s.status === 'TP1_HIT',
   ).length;
@@ -100,6 +101,7 @@ export function computeTrackRecord(signals: TradingSignal[]): TrackRecordStats {
   return {
     totalTrades: closed.length,
     activeOrPendingCount,
+    tp1HitCount,
     wins,
     losses,
     breakevens,
@@ -115,22 +117,17 @@ export function computeTrackRecord(signals: TradingSignal[]): TrackRecordStats {
 
 let lastTickTimestamp = Date.now();
 
-/**
- * Processes live prices against existing PENDING/ACTIVE/TP1_HIT signals,
- * enforces 22:00 GMT rollover / weekend auto-settlement & 15m pre-news cancellation,
- * and evaluates new setups across XAU/USD & XAG/USD independently with USD Split-Risk tracking.
- */
-export async function runTickEvaluation(nowMs: number = Date.now()): Promise<DashboardSnapshot> {
-  lastTickTimestamp = nowMs;
-  const quotes = await getLiveQuotes();
-  const marketHours = getMarketHoursState(nowMs);
-  const newsGuard = evaluateNewsGuard(nowMs);
-  const signals = readSignals();
-
-  // 1. Update lifecycle of existing open/pending signals
+function evaluateSignalLifecycles(
+  signals: TradingSignal[],
+  quotes: Record<MetalPair, LiveQuote>,
+  marketHours: ReturnType<typeof getMarketHoursState>,
+  newsGuard: ReturnType<typeof evaluateNewsGuard>,
+  nowMs: number,
+): boolean {
   let mutated = false;
   for (const sig of signals) {
     const quote = quotes[sig.pair];
+    if (!quote) continue;
     const mark = sig.direction === 'BUY' ? quote.bid : quote.ask;
     const entryTriggerPrice = sig.direction === 'BUY' ? quote.ask : quote.bid;
 
@@ -149,13 +146,22 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
         sig.closedAt = nowMs;
         sig.outcomePoints = roundPrice(sig.pair, wasTp1Hit ? Math.max(diff, 0.75 * sig.riskPoints) : diff);
         sig.rMultiple = Number((sig.movedToBreakeven ? Math.max(r, 0.75) : r).toFixed(2));
-        sig.closeReason = 'Auto-settled at market close (22:00 GMT)';
+        sig.closeReason = wasTp1Hit
+          ? 'TP1 Banked · Runner auto-settled at market close (22:00 GMT)'
+          : 'Auto-settled at market close (22:00 GMT)';
         mutated = true;
       }
       continue;
     }
 
     if (sig.status === 'PENDING') {
+      if ((sig.executionMode ?? 'PENDING_LIMIT') === 'PENDING_LIMIT') {
+        sig.status = 'EXPIRED';
+        sig.closedAt = nowMs;
+        sig.closeReason = 'Superseded by Market Order execution mode';
+        mutated = true;
+        continue;
+      }
       if (newsGuard.cancelPendingWindow) {
         sig.status = 'EXPIRED';
         sig.closedAt = nowMs;
@@ -186,14 +192,16 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
           sig.closedAt = nowMs;
           sig.outcomePoints = roundPrice(sig.pair, -sig.riskPoints);
           sig.rMultiple = -1.0;
-          sig.closeReason = 'Stop-Loss triggered';
+          sig.closeReason = `Stop-Loss hit @ ${roundPrice(sig.pair, mark)}`;
           mutated = true;
         } else if (mark >= sig.tp1) {
           sig.status = 'TP1_HIT';
+          sig.tp1HitAt = nowMs;
           sig.movedToBreakeven = true;
           sig.stopLoss = sig.entryPrice; // Move SL to Break-Even upon TP1
           sig.outcomePoints = roundPrice(sig.pair, 0.75 * sig.riskPoints);
           sig.rMultiple = 0.75;
+          sig.closeReason = `TP1 hit @ ${roundPrice(sig.pair, mark)} · SL moved to Break-Even`;
           mutated = true;
         }
       } else {
@@ -202,14 +210,16 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
           sig.closedAt = nowMs;
           sig.outcomePoints = roundPrice(sig.pair, -sig.riskPoints);
           sig.rMultiple = -1.0;
-          sig.closeReason = 'Stop-Loss triggered';
+          sig.closeReason = `Stop-Loss hit @ ${roundPrice(sig.pair, mark)}`;
           mutated = true;
         } else if (mark <= sig.tp1) {
           sig.status = 'TP1_HIT';
+          sig.tp1HitAt = nowMs;
           sig.movedToBreakeven = true;
           sig.stopLoss = sig.entryPrice;
           sig.outcomePoints = roundPrice(sig.pair, 0.75 * sig.riskPoints);
           sig.rMultiple = 0.75;
+          sig.closeReason = `TP1 hit @ ${roundPrice(sig.pair, mark)} · SL moved to Break-Even`;
           mutated = true;
         }
       }
@@ -223,7 +233,7 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
           // Blended 50% closed at TP1 (1.5R) + 50% at TP2 (3.0R) = 2.25R
           sig.outcomePoints = roundPrice(sig.pair, 2.25 * sig.riskPoints);
           sig.rMultiple = 2.25;
-          sig.closeReason = 'TP2 Final Target Hit (1:3.0 R:R)';
+          sig.closeReason = `TP2 Final Target hit @ ${roundPrice(sig.pair, mark)} (1:3.0 R:R)`;
           mutated = true;
         } else if (mark <= sig.stopLoss) {
           sig.status = 'SETTLED';
@@ -239,7 +249,7 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
           sig.closedAt = nowMs;
           sig.outcomePoints = roundPrice(sig.pair, 2.25 * sig.riskPoints);
           sig.rMultiple = 2.25;
-          sig.closeReason = 'TP2 Final Target Hit (1:3.0 R:R)';
+          sig.closeReason = `TP2 Final Target hit @ ${roundPrice(sig.pair, mark)} (1:3.0 R:R)`;
           mutated = true;
         } else if (mark >= sig.stopLoss) {
           sig.status = 'SETTLED';
@@ -252,6 +262,49 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
       }
     }
   }
+  return mutated;
+}
+
+/**
+ * Lightweight 2-second quote-tick outcome check to detect TP1, TP2, SL, and Break-Even hits immediately
+ * without re-fetching historical candle feeds.
+ */
+export function syncLiveSignalOutcomes(
+  quotes: Record<MetalPair, LiveQuote>,
+  nowMs: number = Date.now(),
+) {
+  const marketHours = getMarketHoursState(nowMs);
+  const newsGuard = evaluateNewsGuard(nowMs);
+  const signals = readSignals();
+  const changed = evaluateSignalLifecycles(signals, quotes, marketHours, newsGuard, nowMs);
+  if (changed) {
+    writeSignals(signals.slice(0, 200));
+  }
+  return {
+    changed,
+    signals,
+    usdLock: computeUsdLock(signals),
+    trackRecord: computeTrackRecord(signals),
+    dailyRisk: computeDailyRisk(signals, nowMs),
+    marketHours,
+    newsGuard,
+  };
+}
+
+/**
+ * Processes live prices against existing PENDING/ACTIVE/TP1_HIT signals,
+ * enforces 22:00 GMT rollover / weekend auto-settlement & 15m pre-news cancellation,
+ * and evaluates new setups across XAU/USD & XAG/USD independently with USD Split-Risk tracking.
+ */
+export async function runTickEvaluation(nowMs: number = Date.now()): Promise<DashboardSnapshot> {
+  lastTickTimestamp = nowMs;
+  const quotes = await getLiveQuotes();
+  const marketHours = getMarketHoursState(nowMs);
+  const newsGuard = evaluateNewsGuard(nowMs);
+  const signals = readSignals();
+
+  // 1. Update lifecycle of existing open/pending signals
+  let mutated = evaluateSignalLifecycles(signals, quotes, marketHours, newsGuard, nowMs);
 
   // 2. Fetch MTF candles and evaluate both pairs
   const [xauCandles, xagCandles] = await Promise.all([
@@ -281,6 +334,11 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
       dailyRisk,
       usdLock,
       filter4Mode: 'AUTO_DUAL',
+      executionMode: 'MARKET',
+      marketPrices: {
+        buy: quotes[pair].ask,
+        sell: quotes[pair].bid,
+      },
       excludeFormingBars: true,
     });
     evaluations[pair] = evaluation;
@@ -299,25 +357,29 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
           s.pair === pair &&
           s.direction === evaluation.proposedSetup!.direction &&
           s.fvgTimestampMs === evaluation.proposedSetup!.fvgTimestampMs &&
-          s.timeframe === evaluation.proposedSetup!.timeframe,
+          s.timeframe === evaluation.proposedSetup!.timeframe &&
+          s.closeReason !== 'Superseded by Market Order execution mode',
       );
 
     if (evaluation.allPassed && evaluation.proposedSetup && !alreadyOpenOnPair && !recentSlCooldown && !duplicateFvg) {
       const setup = evaluation.proposedSetup;
       const usdBias = getUsdBias(setup.direction);
+      const isMarketOrder = (setup.executionMode ?? 'MARKET') === 'MARKET';
       const sessionClose = new Date(nowMs);
       sessionClose.setUTCHours(22, 0, 0, 0);
-      // M5 pending setups expire in 60 minutes; M15 pending setups expire in 120 minutes
+      // Market orders stay active until SL/TP or 22:00 GMT auto-settlement; legacy pending setups expire in 60m (M5) / 120m (M15)
       const expiryMinutes = setup.timeframe === 'M5' ? 60 : 120;
       const expiryWindow = nowMs + expiryMinutes * 60_000;
-      const expiresAt = Math.min(expiryWindow, sessionClose.getTime());
+      const expiresAt = isMarketOrder
+        ? sessionClose.getTime()
+        : Math.min(expiryWindow, sessionClose.getTime());
 
       const newSignal: TradingSignal = {
         id: `sig_${pair.replace('/', '')}_${nowMs}`,
         pair,
         direction: setup.direction,
         usdBias,
-        status: 'PENDING',
+        status: isMarketOrder ? 'ACTIVE' : 'PENDING',
         entryPrice: setup.entryPrice,
         stopLoss: setup.stopLoss,
         initialStopLoss: setup.stopLoss,
@@ -332,9 +394,10 @@ export async function runTickEvaluation(nowMs: number = Date.now()): Promise<Das
         entryTimeframe: setup.timeframe,
         classification: evaluation.filter4Classification,
         signalTier: evaluation.signalTier,
+        executionMode: isMarketOrder ? 'MARKET' : 'PENDING_LIMIT',
         fvgTimestampMs: setup.fvgTimestampMs,
         createdAt: nowMs,
-        activatedAt: null,
+        activatedAt: isMarketOrder ? nowMs : null,
         closedAt: null,
         expiresAt,
         closeReason: null,

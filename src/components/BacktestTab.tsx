@@ -575,7 +575,7 @@ export const BacktestTab: React.FC = () => {
                   { name: 'Filter 1 · H4 EMA 50/200 Trend', count: result.filterRejections.filter1H4Trend },
                   { name: 'Filter 2 · H1 Order Block', count: result.filterRejections.filter2H1OrderBlock },
                   { name: 'Filter 3 · Fractal Liquidity Sweep', count: result.filterRejections.filter3LiquiditySweep },
-                  { name: 'Filter 4 · M5/M15 BOS + FVG Midpoint', count: result.filterRejections.filter4BosFvg },
+                  { name: 'Filter 4 · M5/M15 BOS + FVG (Market)', count: result.filterRejections.filter4BosFvg },
                   { name: 'Filter 5 · Session / News / SL Halt', count: result.filterRejections.filter5SessionNewsCap },
                   { name: 'USD Split-Risk Overlap Advisories', count: result.filterRejections.usdCorrelationLock },
                 ].map((item) => (

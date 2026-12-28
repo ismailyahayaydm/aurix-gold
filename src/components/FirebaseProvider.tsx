@@ -84,6 +84,7 @@ interface FirebaseContextValue {
   savingProfile: boolean;
   updateProfileSettings: (patch: Partial<Omit<UserProfileData, 'uid'>>) => Promise<void>;
   saveSignalToJournal: (signal: TradingSignal, notes?: string) => Promise<void>;
+  syncJournalSignals: (signals: TradingSignal[]) => Promise<void>;
   updateJournalNotes: (entryId: string, notes: string) => Promise<void>;
   deleteJournalEntry: (entryId: string) => Promise<void>;
   mirrorFeedToFirestore: (feed: FeedData) => Promise<void>;
@@ -348,6 +349,44 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [profile.riskPercent, user],
   );
 
+  const syncJournalSignals = useCallback(
+    async (signals: TradingSignal[]) => {
+      if (!user || journal.length === 0 || signals.length === 0) return;
+      const terminal = new Set<TradingSignal['status']>(['TP2_HIT', 'SL_HIT', 'EXPIRED', 'SETTLED']);
+      const bySafeId = new Map<string, TradingSignal>();
+      for (const s of signals) {
+        const safeId = s.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
+        bySafeId.set(safeId, s);
+      }
+
+      for (const entry of journal) {
+        if (terminal.has(entry.status)) continue;
+        const live = bySafeId.get(entry.signalId);
+        if (!live) continue;
+        const statusChanged = live.status !== entry.status;
+        const slChanged = Math.abs(live.stopLoss - entry.stopLoss) > 1e-6;
+        const rChanged = Math.abs(live.rMultiple - entry.rMultiple) > 1e-4;
+        const ptsChanged = Math.abs(live.outcomePoints - entry.outcomePoints) > 1e-4;
+        if (!statusChanged && !slChanged && !rChanged && !ptsChanged) continue;
+
+        const path = `profiles/${user.uid}/journal/${entry.id}`;
+        try {
+          await updateDoc(doc(db, 'profiles', user.uid, 'journal', entry.id), {
+            status: live.status,
+            outcomePoints: live.outcomePoints,
+            rMultiple: live.rMultiple,
+            stopLoss: live.stopLoss,
+            notes: entry.notes,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn(`Journal lifecycle sync skipped for ${path}:`, err);
+        }
+      }
+    },
+    [journal, user],
+  );
+
   const updateJournalNotes = useCallback(
     async (entryId: string, notes: string) => {
       if (!user) return;
@@ -445,6 +484,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       savingProfile,
       updateProfileSettings,
       saveSignalToJournal,
+      syncJournalSignals,
       updateJournalNotes,
       deleteJournalEntry,
       mirrorFeedToFirestore,
@@ -458,6 +498,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       savingProfile,
       updateProfileSettings,
       saveSignalToJournal,
+      syncJournalSignals,
       updateJournalNotes,
       deleteJournalEntry,
       mirrorFeedToFirestore,

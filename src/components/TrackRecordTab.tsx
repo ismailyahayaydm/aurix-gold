@@ -30,7 +30,8 @@ export const TrackRecordTab: React.FC<TrackRecordTabProps> = ({ snapshot }) => {
           </p>
         </div>
         <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-          Closed: {trackRecord.totalTrades} · Active/Pending: {trackRecord.activeOrPendingCount}
+          Closed: {trackRecord.totalTrades} · Active: {trackRecord.activeOrPendingCount}
+          {(trackRecord.tp1HitCount ?? 0) > 0 ? ` · TP1 Hit (Tracing TP2): ${trackRecord.tp1HitCount}` : ''}
         </span>
       </div>
 
@@ -98,7 +99,30 @@ export const TrackRecordTab: React.FC<TrackRecordTabProps> = ({ snapshot }) => {
                     <td className={`py-3 px-4 font-semibold ${s.direction === 'BUY' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {s.direction}
                     </td>
-                    <td className="py-3 px-4 font-sans text-slate-700 dark:text-slate-300">{s.status}</td>
+                    <td className="py-3 px-4 font-sans text-slate-700 dark:text-slate-300">
+                      <div
+                        className={`font-semibold whitespace-nowrap ${
+                          s.status === 'TP2_HIT' || s.status === 'TP1_HIT' || (s.status === 'SETTLED' && s.rMultiple > 0)
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : s.status === 'SL_HIT'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : s.status === 'ACTIVE'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {s.status === 'TP1_HIT'
+                          ? 'TP1 HIT · RUNNER'
+                          : s.status === 'SETTLED' && s.movedToBreakeven
+                            ? 'TP1 + BE'
+                            : s.status.replace('_', ' ')}
+                      </div>
+                      {(s.closeReason || s.tp1HitAt) && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[200px] truncate">
+                          {s.closeReason || (s.tp1HitAt ? `TP1 @ ${new Date(s.tp1HitAt).toUTCString().slice(17, 22)} GMT` : '')}
+                        </div>
+                      )}
+                    </td>
                     <td className="py-3 px-4 text-right text-slate-800 dark:text-slate-200">{formatPrice(s.pair, s.entryPrice)}</td>
                     <td className="py-3 px-4 text-right text-slate-600 dark:text-slate-400">{formatPrice(s.pair, s.stopLoss)}</td>
                     <td className="py-3 px-4 text-right text-slate-600 dark:text-slate-400">

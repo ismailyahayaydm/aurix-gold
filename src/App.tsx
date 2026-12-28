@@ -1,6 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
-import type { DashboardSnapshot, LiveQuote, MarketHoursState, MetalPair, Timeframe, UsdLockState } from '../lib/aurix/types';
+import type {
+  DailyRiskState,
+  DashboardSnapshot,
+  LiveQuote,
+  MarketHoursState,
+  MetalPair,
+  SignalStatus,
+  Timeframe,
+  TrackRecordStats,
+  TradingSignal,
+  UsdLockState,
+} from '../lib/aurix/types';
+import { formatPrice } from '../lib/aurix/instruments';
 import { BacktestTab } from './components/BacktestTab';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FirebaseProvider, useFirebase } from './components/FirebaseProvider';
@@ -9,10 +21,18 @@ import { OfflineIndicator } from './components/PWAControls';
 import { SignalsTab } from './components/SignalsTab';
 import { TrackRecordTab } from './components/TrackRecordTab';
 
+export interface SignalAlertItem {
+  id: string;
+  title: string;
+  body: string;
+  tone: 'entry' | 'tp' | 'sl' | 'info';
+  timestamp: number;
+}
+
 type ActiveTab = 'signals' | 'track-record' | 'backtest' | 'profile';
 
 function AurixGoldApp() {
-  const { user, profile, updateProfileSettings } = useFirebase();
+  const { user, profile, updateProfileSettings, syncJournalSignals } = useFirebase();
   const [activeTab, setActiveTab] = useState<ActiveTab>('signals');
   const [selectedPair, setSelectedPair] = useState<MetalPair>('XAU/USD');
   const [timeframe, setTimeframe] = useState<Timeframe>('M15');
@@ -28,8 +48,22 @@ function AurixGoldApp() {
       return false;
     }
   });
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const knownSignalIdsRef = useRef<Set<string>>(new Set());
+  const [toast, setToast] = useState<{ message: string; tone: SignalAlertItem['tone'] } | null>(null);
+  const [recentAlerts, setRecentAlerts] = useState<SignalAlertItem[]>(() => {
+    try {
+      const raw = sessionStorage.getItem('aurix_signal_alerts');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.slice(0, 10);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
+  const knownSignalStatesRef = useRef<Map<string, SignalStatus>>(new Map());
+  const notifiedTransitionsRef = useRef<Set<string>>(new Set());
+  const initializedSignalsRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
 
   // Sync Tailwind v4 dark class on <html>
@@ -39,24 +73,149 @@ function AurixGoldApp() {
     else root.classList.remove('dark');
   }, [profile.theme]);
 
-  const showInAppNotify = useCallback((msg: string) => {
-    setToastMessage(msg);
+  const showInAppNotify = useCallback((msg: string, tone: SignalAlertItem['tone'] = 'info') => {
+    setToast({ message: msg, tone });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 5000);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 6500);
+  }, []);
+
+  const recordAlert = useCallback((item: SignalAlertItem) => {
+    setRecentAlerts((prev) => {
+      const next = [item, ...prev.filter((a) => a.id !== item.id)].slice(0, 10);
+      try {
+        sessionStorage.setItem('aurix_signal_alerts', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
   }, []);
 
   const dispatchSignalAlert = useCallback(
-    async (title: string, body: string) => {
-      showInAppNotify(`${title} — ${body}`);
+    async (title: string, body: string, tone: SignalAlertItem['tone'] = 'entry', tag?: string) => {
+      const alertId = tag || `${title}_${Date.now()}`;
+      showInAppNotify(`${title} — ${body}`, tone);
+      recordAlert({ id: alertId, title, body, tone, timestamp: Date.now() });
+
       if (profile.pushAlertsEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        const notifOptions: NotificationOptions & { renotify?: boolean; vibrate?: number[] } = {
+          body,
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag: alertId,
+          renotify: true,
+          requireInteraction: tone === 'tp' || tone === 'sl',
+        };
         try {
-          new Notification(title, { body, icon: '/pwa-192x192.png' });
+          if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+            const reg = await navigator.serviceWorker.ready.catch(() => null);
+            if (reg && typeof reg.showNotification === 'function') {
+              await reg.showNotification(title, notifOptions);
+              return;
+            }
+          }
+          new Notification(title, notifOptions);
         } catch {
-          // In-app fallback already displayed
+          // In-app fallback toast & alerts strip already updated
         }
       }
     },
-    [profile.pushAlertsEnabled, showInAppNotify],
+    [profile.pushAlertsEnabled, recordAlert, showInAppNotify],
+  );
+
+  const processSignalTransitions = useCallback(
+    (signals: TradingSignal[]) => {
+      // Seed baseline silently on initial load so page refresh does not spam old alerts
+      if (!initializedSignalsRef.current) {
+        const initialMap = new Map<string, SignalStatus>();
+        for (const sig of signals) {
+          initialMap.set(sig.id, sig.status);
+          notifiedTransitionsRef.current.add(`${sig.id}:${sig.status}`);
+        }
+        knownSignalStatesRef.current = initialMap;
+        initializedSignalsRef.current = true;
+        return;
+      }
+
+      const prevStates = knownSignalStatesRef.current;
+      const nextStates = new Map<string, SignalStatus>();
+
+      for (const sig of signals) {
+        nextStates.set(sig.id, sig.status);
+        const prevStatus = prevStates.get(sig.id);
+        const eventKey = `${sig.id}:${sig.status}`;
+        if (notifiedTransitionsRef.current.has(eventKey)) continue;
+
+        const tf = sig.entryTimeframe || sig.timeframe;
+        const entryStr = formatPrice(sig.pair, sig.entryPrice);
+        const slStr = formatPrice(sig.pair, sig.stopLoss);
+        const tp1Str = formatPrice(sig.pair, sig.tp1);
+        const tp2Str = formatPrice(sig.pair, sig.tp2);
+        const modeLabel = sig.executionMode === 'MARKET' ? 'MARKET' : 'LIMIT';
+
+        if (!prevStatus) {
+          if (sig.status === 'ACTIVE' || sig.status === 'PENDING') {
+            notifiedTransitionsRef.current.add(eventKey);
+            dispatchSignalAlert(
+              `New Signal · ${sig.pair} ${sig.direction} (${tf} · ${modeLabel})`,
+              `Entry ${entryStr} · SL ${slStr} · TP1 ${tp1Str} · TP2 ${tp2Str}`,
+              'entry',
+              eventKey,
+            );
+          }
+        } else if (prevStatus !== sig.status) {
+          if (sig.status === 'TP1_HIT') {
+            notifiedTransitionsRef.current.add(eventKey);
+            dispatchSignalAlert(
+              `TP1 Hit · ${sig.pair} ${sig.direction} (+0.75R Locked)`,
+              `Target ${tp1Str} hit · SL moved to Break-Even (${entryStr}) · Tracing runner to TP2 ${tp2Str}`,
+              'tp',
+              eventKey,
+            );
+          } else if (sig.status === 'TP2_HIT') {
+            notifiedTransitionsRef.current.add(eventKey);
+            dispatchSignalAlert(
+              `TP2 Hit · ${sig.pair} ${sig.direction} (+${sig.rMultiple.toFixed(2)}R)`,
+              `Final target ${tp2Str} reached · Trade closed in full profit`,
+              'tp',
+              eventKey,
+            );
+          } else if (sig.status === 'SL_HIT') {
+            notifiedTransitionsRef.current.add(eventKey);
+            dispatchSignalAlert(
+              `Stop-Loss Hit · ${sig.pair} ${sig.direction} (${sig.rMultiple.toFixed(2)}R)`,
+              sig.closeReason || `Stop-Loss ${slStr} triggered · Trade closed`,
+              'sl',
+              eventKey,
+            );
+          } else if (sig.status === 'SETTLED') {
+            notifiedTransitionsRef.current.add(eventKey);
+            dispatchSignalAlert(
+              sig.rMultiple > 0
+                ? `TP1 + Break-Even Exit · ${sig.pair} ${sig.direction} (+${sig.rMultiple.toFixed(2)}R)`
+                : `Position Settled · ${sig.pair} ${sig.direction} (${sig.rMultiple >= 0 ? '+' : ''}${sig.rMultiple.toFixed(2)}R)`,
+              sig.closeReason || 'Position closed automatically',
+              sig.rMultiple >= 0 ? 'tp' : 'sl',
+              eventKey,
+            );
+          } else if (sig.status === 'ACTIVE' && prevStatus === 'PENDING') {
+            notifiedTransitionsRef.current.add(eventKey);
+            dispatchSignalAlert(
+              `Order Activated · ${sig.pair} ${sig.direction}`,
+              `Entry ${entryStr} filled · SL ${slStr} · TP1 ${tp1Str} · TP2 ${tp2Str}`,
+              'entry',
+              eventKey,
+            );
+          }
+        }
+      }
+
+      knownSignalStatesRef.current = nextStates;
+      if (user) {
+        syncJournalSignals(signals).catch(() => {});
+      }
+    },
+    [dispatchSignalAlert, syncJournalSignals, user],
   );
 
   const loadDashboard = useCallback(async () => {
@@ -69,25 +228,13 @@ function AurixGoldApp() {
       const data = (await res.json()) as DashboardSnapshot;
       setSnapshot(data);
       setLoadError(null);
-
-      // Alert on newly detected live signals
-      if (knownSignalIdsRef.current.size > 0) {
-        for (const sig of data.signals) {
-          if (!knownSignalIdsRef.current.has(sig.id)) {
-            dispatchSignalAlert(
-              `Aurix Gold · ${sig.pair} ${sig.direction} (${sig.entryTimeframe || sig.timeframe} · ${sig.signalTier === 'TIER_B_CONTINUATION' ? 'Tier B' : 'Tier A'})`,
-              `Entry ${sig.entryPrice} · SL ${sig.stopLoss}`,
-            );
-          }
-        }
-      }
-      knownSignalIdsRef.current = new Set(data.signals.map((s) => s.id));
+      processSignalTransitions(data.signals);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to reach Aurix Gold engine');
     } finally {
       setLoading(false);
     }
-  }, [dispatchSignalAlert]);
+  }, [processSignalTransitions]);
 
   useEffect(() => {
     loadDashboard();
@@ -96,7 +243,7 @@ function AurixGoldApp() {
     return () => clearInterval(interval);
   }, [loadDashboard]);
 
-  // 2-Second SSE Live Quote Stream with automatic 2.2s GET /api/quotes fallback polling
+  // 2-Second SSE Live Quote & Signal Outcome Stream with automatic 2.2s GET /api/quotes fallback polling
   useEffect(() => {
     let es: EventSource | null = null;
     let pollTimer: number | null = null;
@@ -107,6 +254,9 @@ function AurixGoldApp() {
       marketHours: MarketHoursState;
       newsGuard: DashboardSnapshot['newsGuard'];
       usdLock: UsdLockState;
+      dailyRisk?: DailyRiskState;
+      trackRecord?: TrackRecordStats;
+      signals?: TradingSignal[];
     }) => {
       setSnapshot((prev) => {
         if (!prev) return prev;
@@ -116,8 +266,33 @@ function AurixGoldApp() {
           marketHours: payload.marketHours,
           newsGuard: payload.newsGuard,
           usdLock: payload.usdLock,
+          dailyRisk: payload.dailyRisk ?? prev.dailyRisk,
+          trackRecord: payload.trackRecord ?? prev.trackRecord,
+          signals: payload.signals ?? prev.signals,
         };
       });
+      if (payload.signals) {
+        processSignalTransitions(payload.signals);
+      }
+    };
+
+    const applySignalsUpdate = (payload: {
+      signals: TradingSignal[];
+      trackRecord: TrackRecordStats;
+      usdLock: UsdLockState;
+      dailyRisk: DailyRiskState;
+    }) => {
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          signals: payload.signals,
+          trackRecord: payload.trackRecord,
+          usdLock: payload.usdLock,
+          dailyRisk: payload.dailyRisk,
+        };
+      });
+      processSignalTransitions(payload.signals);
     };
 
     const startFallbackPolling = () => {
@@ -155,6 +330,14 @@ function AurixGoldApp() {
           // Ignore malformed event
         }
       });
+      es.addEventListener('signals', (event) => {
+        try {
+          const payload = JSON.parse((event as MessageEvent).data);
+          applySignalsUpdate(payload);
+        } catch {
+          // Ignore malformed event
+        }
+      });
       es.onerror = () => {
         setStreamConnected(false);
         startFallbackPolling();
@@ -168,7 +351,7 @@ function AurixGoldApp() {
       if (es) es.close();
       stopFallbackPolling();
     };
-  }, []);
+  }, [processSignalTransitions]);
 
   const handleManualTick = async () => {
     setTickLoading(true);
@@ -177,10 +360,11 @@ function AurixGoldApp() {
       if (res.ok) {
         const json = (await res.json()) as { snapshot: DashboardSnapshot };
         setSnapshot(json.snapshot);
-        showInAppNotify('1-minute tick check completed across XAU/USD and XAG/USD.');
+        processSignalTransitions(json.snapshot.signals);
+        showInAppNotify('1-minute tick check completed across XAU/USD and XAG/USD.', 'info');
       }
     } catch {
-      showInAppNotify('Tick check failed — retrying on next interval.');
+      showInAppNotify('Tick check failed — retrying on next interval.', 'sl');
     } finally {
       setTickLoading(false);
     }
@@ -197,15 +381,23 @@ function AurixGoldApp() {
       await Notification.requestPermission().catch(() => {});
     }
     await updateProfileSettings({ pushAlertsEnabled: next });
-    showInAppNotify(next ? 'Signal alerts enabled.' : 'Signal alerts muted.');
+    showInAppNotify(
+      next ? 'Push alerts enabled for Entry, TP1, TP2, and Stop-Loss hits.' : 'Signal alerts muted.',
+      next ? 'tp' : 'info',
+    );
   };
 
   const handleTestAlert = async () => {
     if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
       await Notification.requestPermission().catch(() => {});
     }
-    const price = snapshot?.quotes[selectedPair].mid ?? '';
-    await dispatchSignalAlert(`Aurix Gold Test Alert · ${selectedPair}`, `Live mark ${price} · Alerts operational.`);
+    const price = snapshot?.quotes[selectedPair].mid ?? 0;
+    await dispatchSignalAlert(
+      `Aurix Gold Test Alert · ${selectedPair}`,
+      `Live mark ${formatPrice(selectedPair, price)} · Entry, TP1, TP2 & SL push alerts operational.`,
+      'tp',
+      `test_${Date.now()}`,
+    );
   };
 
   const navItems: { id: ActiveTab; label: string }[] = [
@@ -357,6 +549,7 @@ function AurixGoldApp() {
                   onToggleTheme={handleToggleTheme}
                   onTogglePushAlerts={handleTogglePushAlerts}
                   onInAppNotify={showInAppNotify}
+                  recentAlerts={recentAlerts}
                 />
               )}
               {activeTab === 'track-record' && <TrackRecordTab snapshot={snapshot} />}
@@ -377,18 +570,26 @@ function AurixGoldApp() {
         </div>
       </footer>
 
-      {/* In-App Alert Toast Fallback */}
-      {toastMessage && (
+      {/* In-App Alert Toast Fallback (Color-coded for Entry / TP / SL) */}
+      {toast && (
         <div
           role="status"
-          className="fixed bottom-4 right-4 z-50 max-w-sm rounded-lg border border-amber-500/40 bg-slate-900 text-slate-100 px-4 py-3 text-xs font-medium shadow-xl flex items-center justify-between gap-3"
+          className={`fixed bottom-4 right-4 z-50 max-w-sm rounded-lg border px-4 py-3 text-xs font-medium shadow-xl flex items-center justify-between gap-3 ${
+            toast.tone === 'tp'
+              ? 'border-emerald-500/60 bg-emerald-950 text-emerald-50'
+              : toast.tone === 'sl'
+                ? 'border-rose-500/60 bg-rose-950 text-rose-50'
+                : toast.tone === 'entry'
+                  ? 'border-amber-500/60 bg-slate-900 text-amber-50'
+                  : 'border-slate-600/60 bg-slate-900 text-slate-100'
+          }`}
         >
-          <span>{toastMessage}</span>
+          <span>{toast.message}</span>
           <button
             type="button"
-            onClick={() => setToastMessage(null)}
+            onClick={() => setToast(null)}
             aria-label="Close alert"
-            className="text-slate-400 hover:text-white cursor-pointer"
+            className="text-slate-300 hover:text-white cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>

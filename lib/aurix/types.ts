@@ -10,6 +10,8 @@ export type EntryTimeframe = 'M5' | 'M15';
 
 export type SignalTier = 'TIER_A_REVERSAL' | 'TIER_B_CONTINUATION';
 
+export type ExecutionMode = 'MARKET' | 'PENDING_LIMIT';
+
 export type FeedInterval = '4h' | '1h' | '15min' | '5min';
 
 export type FeedId =
@@ -196,6 +198,7 @@ export interface PairEvaluation {
     riskDistance: number;
     slBuffer: number;
     fvgTimestampMs: number;
+    executionMode?: ExecutionMode;
   } | null;
   blockedReason: string | null;
   evaluatedAt: number;
@@ -221,9 +224,11 @@ export interface TradingSignal {
   entryTimeframe?: EntryTimeframe;
   classification?: Filter4Classification;
   signalTier?: SignalTier;
+  executionMode?: ExecutionMode;
   fvgTimestampMs?: number;
   createdAt: number;
   activatedAt: number | null;
+  tp1HitAt?: number | null;
   closedAt: number | null;
   expiresAt: number;
   closeReason: string | null;
@@ -238,6 +243,7 @@ export interface UsdLockState {
 export interface TrackRecordStats {
   totalTrades: number;
   activeOrPendingCount: number;
+  tp1HitCount?: number;
   wins: number;
   losses: number;
   breakevens: number;
@@ -284,6 +290,7 @@ export interface BacktestTrade {
   usdBias: UsdBias;
   entryTimeframe: EntryTimeframe;
   signalTier: SignalTier;
+  executionMode?: ExecutionMode;
   session: TradingSessionBucket;
   entryTime: number;
   exitTime: number;
