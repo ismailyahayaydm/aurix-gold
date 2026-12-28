@@ -376,8 +376,10 @@ export const SignalsTab: React.FC<SignalsTabProps> = ({
             </div>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Daily Cap: {snapshot.dailyRisk.signalsToday}/{snapshot.dailyRisk.maxSignalsPerDay} signals ·{' '}
-            {snapshot.dailyRisk.slHitsToday}/{snapshot.dailyRisk.maxSlHitsPerDay} SL hits
+            {snapshot.dailyRisk.maxSignalsPerDay === null
+              ? `Signals Today: ${snapshot.dailyRisk.signalsToday} (No Cap)`
+              : `Daily Cap: ${snapshot.dailyRisk.signalsToday}/${snapshot.dailyRisk.maxSignalsPerDay} signals`}{' '}
+            · {snapshot.dailyRisk.slHitsToday}/{snapshot.dailyRisk.maxSlHitsPerDay} SL hits
           </p>
         </div>
       </div>

@@ -66,7 +66,7 @@ export interface DetectedOb {
   index: number;
   mode: 'STRICT' | 'ADAPTIVE';
   tier: SignalTier;
-  zoneKind: 'OB' | 'H1_FVG' | 'M15_OB';
+  zoneKind: 'OB' | 'H1_FVG';
 }
 
 function countZoneVisits(
@@ -950,7 +950,7 @@ export function evaluateFiveFilterStrategy(params: {
   else if (newsGuard.inBlackout) blockedReason = `USD News Blackout: ${newsGuard.activeEvent?.title}`;
   else if (newsGuard.cancelPendingWindow) blockedReason = 'Pre-News 15m Guard Active';
   else if (haltedBySl) {
-    blockedReason = `Daily Halt: ${dailyRisk?.maxSlHitsPerDay ?? 3} SL hits reached`;
+    blockedReason = `Daily Halt: ${dailyRisk?.maxSlHitsPerDay ?? 2} SL hits reached`;
   }
 
   const filter5Passed = !blockedReason;
